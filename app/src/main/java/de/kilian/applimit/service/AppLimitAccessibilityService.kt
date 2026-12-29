@@ -36,8 +36,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** Foreground detection, persistence and enforcement, serialized through one command queue. */
 class AppLimitAccessibilityService : AccessibilityService() {
@@ -209,24 +207,12 @@ class AppLimitAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         AccessibilityServiceHealthProbe.unregister()
         if (commandProcessor != null) {
-            flushForShutdown()
             overlays.dismissAll()
             unregisterReceiver(screenReceiver)
             ForegroundAnchorService.stop(this)
         }
         serviceScope.cancel()
         super.onDestroy()
-    }
-
-    /** Best-effort final flush complements the seven-second cadence on orderly restarts. */
-    private fun flushForShutdown() {
-        val change = engine.tick()
-        val snapshot = engine.snapshot()
-        runBlocking(Dispatchers.IO) {
-            withTimeoutOrNull(SHUTDOWN_FLUSH_TIMEOUT_MILLIS) {
-                repository.persist(snapshot, change.finalizedSessions)
-            }
-        }
     }
 
     private suspend fun restoreState() {
@@ -767,7 +753,6 @@ class AppLimitAccessibilityService : AccessibilityService() {
 
     private companion object {
         const val FLUSH_INTERVAL_MILLIS = 7_000L
-        const val SHUTDOWN_FLUSH_TIMEOUT_MILLIS = 2_500L
         const val RAW_EVENT_RETENTION_MILLIS = 30L * 24 * 60 * 60 * 1_000
     }
 }
