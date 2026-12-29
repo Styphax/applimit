@@ -14,8 +14,9 @@ android {
         applicationId = "de.kilian.applimit"
         minSdk = 36
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.1"
+        versionCode = 10
+        versionName = "1.2"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     // Android accepts an update only with the key of the installed app. Put that key here;
@@ -23,6 +24,13 @@ android {
     signingConfigs.getByName("debug") {
         rootProject.file("debug.keystore").takeIf { it.exists() }?.let { storeFile = it }
     }
+
+    // Android uninstalls the tested app after a run. With its own id, that never hits the real app.
+    buildTypes.create("e2e") {
+        initWith(buildTypes.getByName("debug"))
+        applicationIdSuffix = ".e2e"
+    }
+    testBuildType = "e2e"
 
     buildFeatures {
         compose = true
@@ -48,4 +56,6 @@ dependencies {
     implementation(libs.androidx.compose.material3)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.junit)
 }

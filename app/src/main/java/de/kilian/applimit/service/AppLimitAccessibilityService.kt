@@ -8,8 +8,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.PowerManager
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
 import de.kilian.applimit.data.config.ConfigRepository
 import de.kilian.applimit.data.config.ConfigurationSnapshot
 import de.kilian.applimit.data.config.LimitRuleType
@@ -38,8 +36,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** Foreground detection, persistence and enforcement, serialized through one command queue. */
 class AppLimitAccessibilityService : AccessibilityService() {
@@ -74,11 +70,6 @@ class AppLimitAccessibilityService : AccessibilityService() {
         data class HealthProbe(val acknowledge: () -> Unit) : TrackingCommand
     }
 
-    private data class ObservedWindow(
-        val packageName: String?,
-        val className: String?,
-    )
-
     private data class ActiveBlock(
         val id: String,
         val packageName: String,
@@ -112,6 +103,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private lateinit var repository: UsageRepository
     private lateinit var configRepository: ConfigRepository
     private lateinit var packageClassifier: ForegroundPackageClassifier
+    private lateinit var windowReader: ForegroundWindowReader
     private lateinit var keyguardManager: KeyguardManager
     private lateinit var powerManager: PowerManager
     private lateinit var overlays: EnforcementOverlayController
@@ -158,9 +150,10 @@ class AppLimitAccessibilityService : AccessibilityService() {
         repository = UsageRepository(this)
         configRepository = ConfigRepository(this)
         packageClassifier = ForegroundPackageClassifier(this)
+        windowReader = ForegroundWindowReader(this)
         keyguardManager = getSystemService(KeyguardManager::class.java)
         powerManager = getSystemService(PowerManager::class.java)
-        overlays = EnforcementOverlayController(this, serviceScope)
+        overlays = EnforcementOverlayController(this)
         notifier = AppLimitNotifier(this).also { it.createChannels() }
         registerScreenReceiver()
         commandProcessor = serviceScope.launch {
@@ -214,24 +207,12 @@ class AppLimitAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         AccessibilityServiceHealthProbe.unregister()
         if (commandProcessor != null) {
-            flushForShutdown()
             overlays.dismissAll()
             unregisterReceiver(screenReceiver)
             ForegroundAnchorService.stop(this)
         }
         serviceScope.cancel()
         super.onDestroy()
-    }
-
-    /** Best-effort final flush complements the seven-second cadence on orderly restarts. */
-    private fun flushForShutdown() {
-        val change = engine.tick()
-        val snapshot = engine.snapshot()
-        runBlocking(Dispatchers.IO) {
-            withTimeoutOrNull(SHUTDOWN_FLUSH_TIMEOUT_MILLIS) {
-                repository.persist(snapshot, change.finalizedSessions)
-            }
-        }
     }
 
     private suspend fun restoreState() {
@@ -477,9 +458,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private fun showBlock(block: ActiveBlock, showOverlay: () -> Boolean) {
         activeBlock = block
         performGlobalAction(GLOBAL_ACTION_HOME)
-        val shown = showOverlay()
-        performGlobalAction(GLOBAL_ACTION_HOME)
-        if (!shown) {
+        if (!showOverlay()) {
             activeBlock = null
             notifier.notifyOverlayUnavailable()
         }
@@ -590,7 +569,8 @@ class AppLimitAccessibilityService : AccessibilityService() {
         stateChanged: Boolean = false,
     ) {
         val finalizedSessions = change.finalizedSessions + outcome.finalizedSessions
-        val flushDue = clock.millis() - lastFlushEpochMillis !in 0 until FLUSH_INTERVAL_MILLIS
+        val flushDue = engine.requiresTicking() &&
+            clock.millis() - lastFlushEpochMillis !in 0 until FLUSH_INTERVAL_MILLIS
         if (
             stateChanged || change.sessionStarted || outcome.blockReason != null ||
             finalizedSessions.isNotEmpty() || flushDue
@@ -693,7 +673,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
             .filter { it.inactiveSinceEpochMillis == null }
             .maxByOrNull { it.endedAtEpochMillis }
         val decision = listOfNotNull(
-            readWindow { rootInActiveWindow },
+            windowReader.activeWindow(),
             lastActiveSession?.let { ObservedWindow(it.packageName, className = null) },
         )
             .map { packageClassifier.classify(it.packageName, it.className) }
@@ -710,13 +690,15 @@ class AppLimitAccessibilityService : AccessibilityService() {
     /**
      * Corrects a stale engine foreground only when the interactive-window stack provides a
      * decisive user-app or launcher window. Transient overlays alone never clear the session.
+     * Without a foreground app, only the active window counts as a missed app start.
      */
     private fun reconcileForeground(deviceState: DeviceStateSnapshot): Reconciliation {
         val stateChange = engine.onDeviceStateChanged(deviceState)
         val currentPackage = engine.foregroundPackage
-        if (!deviceState.isAvailable || currentPackage == null) return Reconciliation(stateChange)
+        if (!deviceState.isAvailable) return Reconciliation(stateChange)
 
-        val candidates = readObservedWindows().map { observed ->
+        val windows = windowReader.applicationWindows(activeOnly = currentPackage == null)
+        val candidates = windows.map { observed ->
             val decision = packageClassifier.classify(observed.packageName, observed.className)
             ForegroundReconciliationPolicy.Candidate(
                 packageName = observed.packageName,
@@ -724,7 +706,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
                 reason = decision.reason,
             )
         }
-        val correction = ForegroundReconciliationPolicy.resolve(currentPackage, candidates)
+        val correction = ForegroundReconciliationPolicy.resolve(currentPackage, candidates.asIterable())
             ?: return Reconciliation(stateChange)
         val correctedChange = engine.onForegroundChanged(correction.packageName, deviceState)
         return Reconciliation(
@@ -737,35 +719,11 @@ class AppLimitAccessibilityService : AccessibilityService() {
         )
     }
 
-    /** Reads only package/class metadata, ordered from the active top application window down. */
-    private fun readObservedWindows(): List<ObservedWindow> {
-        val interactiveWindows = try {
-            windows
-        } catch (_: RuntimeException) {
-            emptyList()
-        }
-        return interactiveWindows
-            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            .sortedWith(
-                compareByDescending<AccessibilityWindowInfo> { it.isActive }
-                    .thenByDescending { it.isFocused }
-                    .thenByDescending { it.layer },
-            )
-            .mapNotNull { window -> readWindow { window.root } } +
-            listOfNotNull(readWindow { rootInActiveWindow })
-    }
-
-    /** Another app can close its window while it is being read. */
-    private fun readWindow(readRoot: () -> AccessibilityNodeInfo?): ObservedWindow? = try {
-        readRoot()?.let { ObservedWindow(it.packageName?.toString(), it.className?.toString()) }
-    } catch (_: RuntimeException) {
-        null
-    }
-
     private fun updateTicker() {
         val desiredInterval = TrackingCadencePolicy.intervalMillis(
             hasLiveSessions = engine.requiresTicking(),
-            screenOn = engine.screenOn,
+            // Also while locked, because no event reliably reports the unlock.
+            screenOn = powerManager.isInteractive,
             foregroundPackage = engine.foregroundPackage,
             monitoredPackages = currentConfiguration.apps.mapTo(mutableSetOf()) { it.packageName },
         )
@@ -797,7 +755,6 @@ class AppLimitAccessibilityService : AccessibilityService() {
 
     private companion object {
         const val FLUSH_INTERVAL_MILLIS = 7_000L
-        const val SHUTDOWN_FLUSH_TIMEOUT_MILLIS = 2_500L
         const val RAW_EVENT_RETENTION_MILLIS = 30L * 24 * 60 * 60 * 1_000
     }
 }
