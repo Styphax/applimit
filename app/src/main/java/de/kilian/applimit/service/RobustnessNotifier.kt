@@ -9,7 +9,6 @@ import android.content.Intent
 import android.provider.Settings
 import de.kilian.applimit.MainActivity
 import de.kilian.applimit.R
-import de.kilian.applimit.domain.WatchdogPolicy
 
 class RobustnessNotifier(context: Context) {
     private val appContext = context.applicationContext
@@ -50,14 +49,11 @@ class RobustnessNotifier(context: Context) {
         .setOnlyAlertOnce(true)
         .build()
 
-    fun notifyWatchdogIssue(issue: WatchdogPolicy.Issue) {
-        val text = when (issue) {
-            WatchdogPolicy.Issue.ACCESSIBILITY_DISABLED ->
-                "Die AppLimit-Bedienungshilfe ist deaktiviert. Bitte wieder einschalten."
-            WatchdogPolicy.Issue.SERVICE_NOT_CONNECTED ->
-                "Die AppLimit-Bedienungshilfe ist nicht verbunden. Bitte den Schalter prüfen."
-            WatchdogPolicy.Issue.CONNECTION_STALE ->
-                "AppLimit meldet kein Lebenszeichen mehr. Bitte die Bedienungshilfe neu aktivieren."
+    fun notifyWatchdogIssue(accessibilityEnabled: Boolean) {
+        val text = if (accessibilityEnabled) {
+            "AppLimit meldet kein Lebenszeichen mehr. Bitte die Bedienungshilfe neu aktivieren."
+        } else {
+            "Die AppLimit-Bedienungshilfe ist deaktiviert. Bitte wieder einschalten."
         }
         notifySafely(
             WATCHDOG_NOTIFICATION_ID,

@@ -124,7 +124,6 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private lateinit var powerManager: PowerManager
     private lateinit var overlays: EnforcementOverlayController
     private lateinit var notifier: EnforcementNotifier
-    private lateinit var healthStore: ServiceHealthStore
 
     private var currentConfiguration = ConfigurationSnapshot()
     private var targetGrants: Map<LimitTarget, EnforcementEvaluator.GrantTotals> = emptyMap()
@@ -136,7 +135,6 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private var ticker: Job? = null
     private var tickerIntervalMillis: Long? = null
     private var hardBlockExpiryJob: Job? = null
-    private var healthHeartbeatJob: Job? = null
     private var receiverRegistered = false
     private var lastFlushEpochMillis = 0L
     private var shutdownFlushed = false
@@ -165,12 +163,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        if (!::healthStore.isInitialized) {
-            healthStore = ServiceHealthStore(applicationContext)
-        }
         shutdownFlushed = false
-        healthStore.markConnected(clock.millis())
-        startHealthHeartbeat()
         ForegroundAnchorService.start(applicationContext)
         WatchdogScheduler.schedulePeriodic(applicationContext)
         if (commandProcessor != null) {
@@ -227,7 +220,6 @@ class AppLimitAccessibilityService : AccessibilityService() {
                     TrackingCommand.Tick -> handleTick()
                     is TrackingCommand.HealthProbe -> Unit
                 }
-                healthStore.markCommandProcessed(clock.millis())
                 if (command is TrackingCommand.HealthProbe) command.acknowledge()
                 updateTicker()
             }
@@ -261,19 +253,14 @@ class AppLimitAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         AccessibilityServiceHealthProbe.unregister()
         flushForShutdown()
-        healthHeartbeatJob?.cancel()
-        healthHeartbeatJob = null
-        if (::healthStore.isInitialized) healthStore.markDisconnected(clock.millis())
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         AccessibilityServiceHealthProbe.unregister()
         flushForShutdown()
-        if (::healthStore.isInitialized) healthStore.markDisconnected(clock.millis())
         ticker?.cancel()
         hardBlockExpiryJob?.cancel()
-        healthHeartbeatJob?.cancel()
         configurationCollector?.cancel()
         if (::overlays.isInitialized) overlays.dismissAll()
         if (receiverRegistered) {
@@ -298,17 +285,6 @@ class AppLimitAccessibilityService : AccessibilityService() {
                     finalizedSessions = change.finalizedSessions,
                     persistedAtEpochMillis = now,
                 )
-            }
-        }
-    }
-
-    private fun startHealthHeartbeat() {
-        healthHeartbeatJob?.cancel()
-        healthHeartbeatJob = serviceScope.launch {
-            while (isActive) {
-                delay(HEALTH_HEARTBEAT_INTERVAL_MILLIS)
-                if (commandProcessor?.isActive != true) break
-                healthStore.markHeartbeat(clock.millis())
             }
         }
     }
@@ -1147,7 +1123,6 @@ class AppLimitAccessibilityService : AccessibilityService() {
 
     private companion object {
         const val FLUSH_INTERVAL_MILLIS = 7_000L
-        const val HEALTH_HEARTBEAT_INTERVAL_MILLIS = 60_000L
         const val SHUTDOWN_FLUSH_TIMEOUT_MILLIS = 2_500L
     }
 }
