@@ -722,7 +722,8 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private fun updateTicker() {
         val desiredInterval = TrackingCadencePolicy.intervalMillis(
             hasLiveSessions = engine.requiresTicking(),
-            screenOn = engine.screenOn,
+            // Also while locked, because no event reliably reports the unlock.
+            screenOn = powerManager.isInteractive,
             foregroundPackage = engine.foregroundPackage,
             monitoredPackages = currentConfiguration.apps.mapTo(mutableSetOf()) { it.packageName },
         )

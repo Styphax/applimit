@@ -38,8 +38,8 @@ session could not finalize because no ticker ran for unmonitored apps.
 
 The service now checks the real accessibility window list (`getWindows()` /
 `rootInActiveWindow`) on every ignored overlay event and periodically while the screen
-is on, even if it considers no app to be foreground. It corrects the state only when the result is
-unambiguous. A lone transient window remains ignored.
+is on, even if it considers no app to be foreground. It corrects the state only when the
+result is unambiguous. A lone transient window remains ignored.
 
 A 5-second maintenance ticker covers all open sessions so orphaned sessions finalize
 even if no further event arrives. The 1-second enforcement ticker remains limited
