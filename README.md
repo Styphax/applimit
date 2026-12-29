@@ -48,8 +48,8 @@ specification, with human acceptance checks on a real device after every milesto
   rule is unit-tested with simulated time, including debounce boundaries,
   screen-off finalization, keyguard handling, midnight and 23-hour and 25-hour DST days.
 - A serialized command queue handles enforcement evaluation. Blocks use
-  `SYSTEM_ALERT_WINDOW` overlays and an immediate `GLOBAL_ACTION_HOME` so the target
-  app does not flash on screen.
+  accessibility overlays, which need no extra permission, and an immediate
+  `GLOBAL_ACTION_HOME` so the target app does not flash on screen.
 - Room stores the data. Counters are flushed every 7 seconds and at every session
   end. Sessions and friction events are never deleted, preserving the dashboard's
   history. The raw event log used for debugging keeps the last 30 days, except for
@@ -68,7 +68,7 @@ specification, with human acceptance checks on a real device after every milesto
   with a different key, and uninstalling the app deletes its data.
 - Sideload via `adb install -r`. Android's "restricted settings" gate for
   accessibility services does not apply to adb installs. In-app onboarding guides
-  you through the six setup steps (system permissions and Samsung battery settings).
+  you through the five setup steps (system permissions and Samsung battery settings).
 - [verify-device.ps1](verify-device.ps1) runs counting scenarios on a connected
   device via adb and reports PASS/FAIL for each scenario.
 

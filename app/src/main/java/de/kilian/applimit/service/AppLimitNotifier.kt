@@ -15,6 +15,8 @@ class AppLimitNotifier(private val context: Context) {
     private val notificationManager = context.getSystemService(NotificationManager::class.java)
 
     fun createChannels() {
+        // Left over from versions before 1.2.
+        notificationManager.deleteNotificationChannel("enforcement_status_v1")
         notificationManager.createNotificationChannels(
             listOf(
                 channel(
@@ -22,12 +24,6 @@ class AppLimitNotifier(private val context: Context) {
                     "Limit-Warnungen",
                     NotificationManager.IMPORTANCE_DEFAULT,
                     "Vorwarnungen für Öffnungs- und Zeitbudgets",
-                ),
-                channel(
-                    OVERLAY_ERROR_CHANNEL_ID,
-                    "Sperre nicht möglich",
-                    NotificationManager.IMPORTANCE_HIGH,
-                    "Hinweise, wenn AppLimit einen Block nicht anzeigen kann",
                 ),
                 channel(
                     ANCHOR_CHANNEL_ID,
@@ -59,18 +55,6 @@ class AppLimitNotifier(private val context: Context) {
             key = key,
             title = "$label: noch eine Öffnung",
             text = "Die vorletzte erlaubte Öffnung ist verbraucht.",
-        )
-    }
-
-    fun notifyOverlayUnavailable() {
-        notificationManager.notify(
-            OVERLAY_ERROR_NOTIFICATION_ID,
-            builder(OVERLAY_ERROR_CHANNEL_ID, appIntent())
-                .setContentTitle("AppLimit kann nichts über anderen Apps anzeigen")
-                .setContentText("Bitte die Berechtigung „Über anderen Apps anzeigen“ prüfen.")
-                .setAutoCancel(true)
-                .setCategory(Notification.CATEGORY_ERROR)
-                .build(),
         )
     }
 
@@ -144,12 +128,10 @@ class AppLimitNotifier(private val context: Context) {
 
         // Android keeps the user's settings per channel id, so these must not change.
         private const val WARNING_CHANNEL_ID = "limit_warnings_v1"
-        private const val OVERLAY_ERROR_CHANNEL_ID = "enforcement_status_v1"
         private const val ANCHOR_CHANNEL_ID = "foreground_anchor_v1"
         private const val WATCHDOG_CHANNEL_ID = "accessibility_watchdog_v1"
 
         private const val BUDGET_WARNING_NOTIFICATION_ID = 47_001
-        private const val OVERLAY_ERROR_NOTIFICATION_ID = 48_001
         private const val WATCHDOG_NOTIFICATION_ID = 49_002
     }
 }

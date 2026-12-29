@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.PowerManager
 import android.view.accessibility.AccessibilityEvent
 import de.kilian.applimit.data.config.ConfigRepository
@@ -66,6 +67,8 @@ class AppLimitAccessibilityService : AccessibilityService() {
         data class ReevaluateHardBlock(val id: String) : TrackingCommand
 
         data object Tick : TrackingCommand
+
+        data object PhoneRinging : TrackingCommand
 
         data class HealthProbe(val acknowledge: () -> Unit) : TrackingCommand
     }
@@ -141,6 +144,11 @@ class AppLimitAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** The block would also cover an incoming call. */
+    private val audioModeListener = AudioManager.OnModeChangedListener { mode ->
+        if (mode == AudioManager.MODE_RINGTONE) commands.trySend(TrackingCommand.PhoneRinging)
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         if (commandProcessor != null) return
@@ -156,6 +164,8 @@ class AppLimitAccessibilityService : AccessibilityService() {
         overlays = EnforcementOverlayController(this)
         notifier = AppLimitNotifier(this).also { it.createChannels() }
         registerScreenReceiver()
+        getSystemService(AudioManager::class.java)
+            .addOnModeChangedListener(mainExecutor, audioModeListener)
         commandProcessor = serviceScope.launch {
             restoreState()
             serviceScope.launch {
@@ -178,6 +188,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
                     is TrackingCommand.AbortBlock -> handleAbortBlock(command.id)
                     is TrackingCommand.ReevaluateHardBlock -> reevaluateHardBlock(command.id)
                     TrackingCommand.Tick -> handleTick()
+                    TrackingCommand.PhoneRinging -> clearActiveBlock()
                     is TrackingCommand.HealthProbe -> command.acknowledge()
                 }
                 updateTicker()
@@ -209,6 +220,8 @@ class AppLimitAccessibilityService : AccessibilityService() {
         if (commandProcessor != null) {
             overlays.dismissAll()
             unregisterReceiver(screenReceiver)
+            getSystemService(AudioManager::class.java)
+                .removeOnModeChangedListener(audioModeListener)
             ForegroundAnchorService.stop(this)
         }
         serviceScope.cancel()
@@ -279,6 +292,8 @@ class AppLimitAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun handleScreenChanged(command: TrackingCommand.ScreenChanged) {
+        // The block would also cover the lock screen. The app behind it was already sent home.
+        if (!command.deviceState.isAvailable) clearActiveBlock()
         val change = engine.onDeviceStateChanged(command.deviceState)
         val outcome = enforceForeground(change, command.deviceState)
         scheduleHardBlockExpiry()
@@ -367,8 +382,8 @@ class AppLimitAccessibilityService : AccessibilityService() {
         val countdown = evaluation.countdownSeconds
         if (countdown == null) {
             overlays.dismissMinuteCountdown()
-        } else if (!overlays.showMinuteCountdown(countdown, appLabel(packageName))) {
-            notifier.notifyOverlayUnavailable()
+        } else {
+            overlays.showMinuteCountdown(countdown, appLabel(packageName))
         }
         return EnforcementOutcome()
     }
@@ -458,10 +473,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private fun showBlock(block: ActiveBlock, showOverlay: () -> Boolean) {
         activeBlock = block
         performGlobalAction(GLOBAL_ACTION_HOME)
-        if (!showOverlay()) {
-            activeBlock = null
-            notifier.notifyOverlayUnavailable()
-        }
+        if (!showOverlay()) activeBlock = null
     }
 
     private fun clearActiveBlock() {

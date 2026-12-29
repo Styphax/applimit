@@ -14,8 +14,8 @@ android {
         applicationId = "de.kilian.applimit"
         minSdk = 36
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.1"
+        versionCode = 10
+        versionName = "1.2"
     }
 
     // Android accepts an update only with the key of the installed app. Put that key here;

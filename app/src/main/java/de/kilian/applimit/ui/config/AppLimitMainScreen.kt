@@ -134,7 +134,7 @@ private fun MoreScreen(
         }
         item {
             ActionInfoCard(
-                message = "Prüfe alle sechs Systemfreigaben und One-UI-Einstellungen.",
+                message = "Prüfe alle fünf Systemfreigaben und One-UI-Einstellungen.",
                 actionLabel = "Onboarding-Status öffnen",
                 onAction = onOpenOnboarding,
             )
