@@ -14,9 +14,6 @@ import de.kilian.applimit.data.config.ConfigRepository
 import de.kilian.applimit.data.config.ConfigurationSnapshot
 import de.kilian.applimit.data.config.LimitRuleInput
 import de.kilian.applimit.data.config.LimitRuleType
-import de.kilian.applimit.data.config.LimitTarget
-import de.kilian.applimit.data.config.MonitoredAppInput
-import de.kilian.applimit.data.config.PlanInput
 import de.kilian.applimit.ui.dashboard.DashboardHost
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -63,52 +60,27 @@ fun ConfigurationHost(
     }
 
     AppLimitMainScreen(
-        state = snapshot.toUiState(),
+        state = snapshot,
         launcherApps = launcherApps,
         launcherAppsLoading = launcherAppsLoading,
         launcherAppsError = launcherAppsError,
         actions = ConfigurationUiActions(
-            replaceMonitoredApps = { apps ->
-                persist {
-                    repository.replaceMonitoredApps(
-                        apps.map { app ->
-                            MonitoredAppInput(
-                                packageName = app.packageName,
-                                label = app.label,
-                                iconReference = null,
-                            )
-                        },
-                    )
-                }
-            },
+            replaceMonitoredApps = { apps -> persist { repository.replaceMonitoredApps(apps) } },
             createGroup = { name -> persist { repository.createGroup(name) } },
             renameGroup = { id, name -> persist { repository.renameGroup(id, name) } },
             deleteGroup = { id -> persist { repository.deleteGroup(id) } },
             assignAppToGroup = { packageName, groupId ->
                 persist { repository.assignAppToGroup(packageName, groupId) }
             },
-            replacePlans = { plans ->
-                persist {
-                    repository.replacePlans(
-                        plans.map { plan ->
-                            PlanInput(
-                                id = plan.id,
-                                name = plan.name,
-                                weekdays = plan.weekdays,
-                            )
-                        },
-                    )
-                }
-            },
+            replacePlans = { plans -> persist { repository.replacePlans(plans) } },
             saveTargetLimits = { planId, target, desiredLimits ->
                 persist {
-                    val dataTarget = target.toDataTarget()
                     val desiredRules = buildList {
                         desiredLimits.openingsPerDay?.let { openings ->
                             add(
                                 LimitRuleInput(
                                     planId = planId,
-                                    target = dataTarget,
+                                    target = target,
                                     type = LimitRuleType.OPENINGS,
                                     value = openings,
                                 ),
@@ -118,7 +90,7 @@ fun ConfigurationHost(
                             add(
                                 LimitRuleInput(
                                     planId = planId,
-                                    target = dataTarget,
+                                    target = target,
                                     type = LimitRuleType.MINUTES,
                                     value = minutes,
                                 ),
@@ -128,7 +100,7 @@ fun ConfigurationHost(
                             add(
                                 LimitRuleInput(
                                     planId = planId,
-                                    target = dataTarget,
+                                    target = target,
                                     type = LimitRuleType.TIME_WINDOW,
                                     value = window.startMinute,
                                     endMinute = window.endMinute,
@@ -136,7 +108,7 @@ fun ConfigurationHost(
                             )
                         }
                     }
-                    repository.replaceTargetLimitRules(planId, dataTarget, desiredRules)
+                    repository.replaceTargetLimitRules(planId, target, desiredRules)
                 }
             },
         ),
@@ -150,42 +122,4 @@ fun ConfigurationHost(
         onOpenOnboarding = onOpenOnboarding,
         onOpenDetectionDebug = onOpenDetectionDebug,
     )
-}
-
-private fun ConfigurationSnapshot.toUiState() = ConfigurationUiState(
-    monitoredApps = apps.map { app ->
-        MonitoredAppUi(
-            packageName = app.packageName,
-            label = app.label,
-            groupId = app.groupId,
-        )
-    },
-    groups = groups.map { group -> AppGroupUi(id = group.id, name = group.name) },
-    plans = plans.map { plan ->
-        UsagePlanUi(
-            id = plan.id,
-            name = plan.name,
-            weekdays = plan.weekdays,
-        )
-    },
-    limitRules = limitRules.map { rule ->
-        LimitRuleUi(
-            id = rule.id,
-            planId = rule.planId,
-            target = rule.target.toUiTarget(),
-            type = LimitRuleTypeUi.valueOf(rule.type.name),
-            value = rule.value,
-            endMinute = rule.endMinute,
-        )
-    },
-)
-
-private fun LimitTargetUi.toDataTarget(): LimitTarget = when (this) {
-    is LimitTargetUi.App -> LimitTarget.App(packageName)
-    is LimitTargetUi.Group -> LimitTarget.Group(groupId)
-}
-
-private fun LimitTarget.toUiTarget(): LimitTargetUi = when (this) {
-    is LimitTarget.App -> LimitTargetUi.App(packageName)
-    is LimitTarget.Group -> LimitTargetUi.Group(groupId)
 }

@@ -55,6 +55,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import de.kilian.applimit.data.config.AppGroup
+import de.kilian.applimit.data.config.ConfigurationSnapshot
+import de.kilian.applimit.data.config.LimitRule
+import de.kilian.applimit.data.config.LimitRuleType
+import de.kilian.applimit.data.config.LimitTarget
+import de.kilian.applimit.data.config.MonitoredApp
+import de.kilian.applimit.data.config.MonitoredAppInput
+import de.kilian.applimit.data.config.PlanInput
+import de.kilian.applimit.data.config.UsagePlan
 import java.time.DayOfWeek
 import java.util.Locale
 import java.util.UUID
@@ -73,7 +82,7 @@ private enum class MainDestination(
 
 @Composable
 fun AppLimitMainScreen(
-    state: ConfigurationUiState,
+    state: ConfigurationSnapshot,
     launcherApps: List<LauncherAppUi>,
     launcherAppsLoading: Boolean,
     launcherAppsError: String?,
@@ -164,20 +173,20 @@ fun AppLimitMainScreen(
 
 @Composable
 private fun AppSelectionScreen(
-    state: ConfigurationUiState,
+    state: ConfigurationSnapshot,
     launcherApps: List<LauncherAppUi>,
     loading: Boolean,
     error: String?,
-    onReplaceApps: (List<MonitoredAppInputUi>) -> Unit,
+    onReplaceApps: (List<MonitoredAppInput>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    val monitoredByPackage = state.monitoredApps.associateBy(MonitoredAppUi::packageName)
-    val allApps = remember(launcherApps, state.monitoredApps) {
+    val monitoredByPackage = state.apps.associateBy(MonitoredApp::packageName)
+    val allApps = remember(launcherApps, state.apps) {
         val installedPackages = launcherApps.mapTo(mutableSetOf(), LauncherAppUi::packageName)
         buildList {
             addAll(launcherApps)
-            state.monitoredApps
+            state.apps
                 .filterNot { it.packageName in installedPackages }
                 .forEach { app ->
                     add(
@@ -190,7 +199,7 @@ private fun AppSelectionScreen(
                 }
         }
     }
-    val persistedSelection = state.monitoredApps.mapTo(mutableSetOf(), MonitoredAppUi::packageName)
+    val persistedSelection = state.apps.mapTo(mutableSetOf(), MonitoredApp::packageName)
     var localSelection by remember { mutableStateOf(persistedSelection.toSet()) }
 
     LaunchedEffect(persistedSelection) {
@@ -268,7 +277,7 @@ private fun AppSelectionScreen(
                             allApps
                                 .filter { it.packageName in nextSelection }
                                 .map { selectedApp ->
-                                    MonitoredAppInputUi(
+                                    MonitoredAppInput(
                                         packageName = selectedApp.packageName,
                                         label = monitoredByPackage[selectedApp.packageName]?.label
                                             ?: selectedApp.label,
@@ -370,14 +379,14 @@ private fun AppIcon(app: LauncherAppUi) {
 
 @Composable
 private fun GroupsScreen(
-    state: ConfigurationUiState,
+    state: ConfigurationSnapshot,
     actions: ConfigurationUiActions,
     onOpenApps: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var createDialogOpen by rememberSaveable { mutableStateOf(false) }
-    var renameGroup by remember { mutableStateOf<AppGroupUi?>(null) }
-    var deleteGroup by remember { mutableStateOf<AppGroupUi?>(null) }
+    var renameGroup by remember { mutableStateOf<AppGroup?>(null) }
+    var deleteGroup by remember { mutableStateOf<AppGroup?>(null) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -399,7 +408,7 @@ private fun GroupsScreen(
         }
 
 
-        if (state.monitoredApps.isEmpty()) {
+        if (state.apps.isEmpty()) {
             item {
                 ActionInfoCard(
                     message = "Wähle zuerst mindestens eine überwachte App aus.",
@@ -412,12 +421,12 @@ private fun GroupsScreen(
         } else {
             items(
                 items = state.groups,
-                key = AppGroupUi::id,
+                key = AppGroup::id,
             ) { group ->
                 GroupCard(
                     group = group,
                     groups = state.groups,
-                    apps = state.monitoredApps,
+                    apps = state.apps,
                     onRename = { renameGroup = group },
                     onDelete = { deleteGroup = group },
                     onAssignmentChange = actions.assignAppToGroup,
@@ -425,9 +434,9 @@ private fun GroupsScreen(
             }
         }
 
-        if (state.monitoredApps.any { it.groupId == null }) {
+        if (state.apps.any { it.groupId == null }) {
             item {
-                val count = state.monitoredApps.count { it.groupId == null }
+                val count = state.apps.count { it.groupId == null }
                 Text(
                     text = "$count ${if (count == 1) "App ist" else "Apps sind"} keiner Gruppe zugeordnet.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -489,9 +498,9 @@ private fun GroupsScreen(
 
 @Composable
 private fun GroupCard(
-    group: AppGroupUi,
-    groups: List<AppGroupUi>,
-    apps: List<MonitoredAppUi>,
+    group: AppGroup,
+    groups: List<AppGroup>,
+    apps: List<MonitoredApp>,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onAssignmentChange: (String, Long?) -> Unit,
@@ -570,8 +579,8 @@ private data class EditablePlan(
 
 @Composable
 private fun PlansScreen(
-    plans: List<UsagePlanUi>,
-    onReplacePlans: (List<PlanInputUi>) -> Unit,
+    plans: List<UsagePlan>,
+    onReplacePlans: (List<PlanInput>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val persistedFingerprint = plans.joinToString("|") { plan ->
@@ -688,7 +697,7 @@ private fun PlansScreen(
                 onClick = {
                     onReplacePlans(
                         drafts.map { plan ->
-                            PlanInputUi(
+                            PlanInput(
                                 id = plan.id,
                                 name = plan.name.trim(),
                                 weekdays = plan.weekdays,
@@ -856,14 +865,14 @@ private fun PlanCard(
 
 @Composable
 private fun LimitsScreen(
-    state: ConfigurationUiState,
-    onSaveLimits: (Long, LimitTargetUi, TargetLimitsInputUi) -> Unit,
+    state: ConfigurationSnapshot,
+    onSaveLimits: (Long, LimitTarget, TargetLimitsInputUi) -> Unit,
     onOpenPlans: () -> Unit,
     onOpenApps: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var selectedPlanId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var editingTarget by remember { mutableStateOf<LimitTargetUi?>(null) }
+    var editingTarget by remember { mutableStateOf<LimitTarget?>(null) }
 
     LaunchedEffect(state.plans) {
         if (state.plans.none { it.id == selectedPlanId }) {
@@ -872,8 +881,8 @@ private fun LimitsScreen(
     }
 
     val targets = buildList {
-        state.groups.forEach { add(LimitTargetUi.Group(it.id)) }
-        state.monitoredApps.forEach { add(LimitTargetUi.App(it.packageName)) }
+        state.groups.forEach { add(LimitTarget.Group(it.id)) }
+        state.apps.forEach { add(LimitTarget.App(it.packageName)) }
     }
 
     LazyColumn(
@@ -913,7 +922,7 @@ private fun LimitsScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(state.plans, key = UsagePlanUi::id) { plan ->
+                        items(state.plans, key = UsagePlan::id) { plan ->
                             FilterChip(
                                 selected = plan.id == selectedPlanId,
                                 onClick = { selectedPlanId = plan.id },
@@ -927,7 +936,7 @@ private fun LimitsScreen(
                 if (planId != null) {
                     items(
                         items = targets,
-                        key = LimitTargetUi::stableKey,
+                        key = LimitTarget::stableKey,
                     ) { target ->
                         val rules = state.limitRules.filter { rule ->
                             rule.planId == planId && rule.target == target
@@ -962,14 +971,14 @@ private fun LimitsScreen(
 
 @Composable
 private fun LimitTargetCard(
-    target: LimitTargetUi,
-    state: ConfigurationUiState,
-    rules: List<LimitRuleUi>,
+    target: LimitTarget,
+    state: ConfigurationSnapshot,
+    rules: List<LimitRule>,
     onEdit: () -> Unit,
 ) {
-    val openings = rules.firstOrNull { it.type == LimitRuleTypeUi.OPENINGS }?.value
-    val minutes = rules.firstOrNull { it.type == LimitRuleTypeUi.MINUTES }?.value
-    val window = rules.firstOrNull { it.type == LimitRuleTypeUi.TIME_WINDOW }
+    val openings = rules.firstOrNull { it.type == LimitRuleType.OPENINGS }?.value
+    val minutes = rules.firstOrNull { it.type == LimitRuleType.MINUTES }?.value
+    val window = rules.firstOrNull { it.type == LimitRuleType.TIME_WINDOW }
 
     Card(
         colors = CardDefaults.cardColors(
@@ -988,8 +997,8 @@ private fun LimitTargetCard(
             )
             Text(
                 text = when (target) {
-                    is LimitTargetUi.App -> "App"
-                    is LimitTargetUi.Group -> "Gruppe · gemeinsames Budget"
+                    is LimitTarget.App -> "App"
+                    is LimitTarget.Group -> "Gruppe · gemeinsames Budget"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1020,13 +1029,13 @@ private fun LimitTargetCard(
 @Composable
 private fun LimitEditorDialog(
     targetLabel: String,
-    rules: List<LimitRuleUi>,
+    rules: List<LimitRule>,
     onDismiss: () -> Unit,
     onSave: (TargetLimitsInputUi) -> Unit,
 ) {
-    val openingRule = rules.firstOrNull { it.type == LimitRuleTypeUi.OPENINGS }
-    val minuteRule = rules.firstOrNull { it.type == LimitRuleTypeUi.MINUTES }
-    val windowRule = rules.firstOrNull { it.type == LimitRuleTypeUi.TIME_WINDOW }
+    val openingRule = rules.firstOrNull { it.type == LimitRuleType.OPENINGS }
+    val minuteRule = rules.firstOrNull { it.type == LimitRuleType.MINUTES }
+    val windowRule = rules.firstOrNull { it.type == LimitRuleType.TIME_WINDOW }
     var openingsText by remember(targetLabel, rules) {
         mutableStateOf(openingRule?.value?.toString().orEmpty())
     }
@@ -1322,7 +1331,7 @@ private fun NameDialog(
     )
 }
 
-private fun List<UsagePlanUi>.toEditablePlans(): List<EditablePlan> = map { plan ->
+private fun List<UsagePlan>.toEditablePlans(): List<EditablePlan> = map { plan ->
     EditablePlan(
         localKey = "persisted:${plan.id}",
         id = plan.id,
@@ -1331,20 +1340,20 @@ private fun List<UsagePlanUi>.toEditablePlans(): List<EditablePlan> = map { plan
     )
 }
 
-private fun ConfigurationUiState.targetLabel(target: LimitTargetUi): String = when (target) {
-    is LimitTargetUi.App -> monitoredApps
+private fun ConfigurationSnapshot.targetLabel(target: LimitTarget): String = when (target) {
+    is LimitTarget.App -> apps
         .firstOrNull { it.packageName == target.packageName }
         ?.label
         ?: target.packageName
-    is LimitTargetUi.Group -> groups
+    is LimitTarget.Group -> groups
         .firstOrNull { it.id == target.groupId }
         ?.name
         ?: "Gelöschte Gruppe"
 }
 
-private fun LimitTargetUi.stableKey(): String = when (this) {
-    is LimitTargetUi.App -> "app:$packageName"
-    is LimitTargetUi.Group -> "group:$groupId"
+private fun LimitTarget.stableKey(): String = when (this) {
+    is LimitTarget.App -> "app:$packageName"
+    is LimitTarget.Group -> "group:$groupId"
 }
 
 private fun DayOfWeek.shortGerman(): String = when (this) {
