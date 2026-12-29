@@ -1229,7 +1229,7 @@ private fun NameDialog(
     onConfirm: (String) -> Unit,
     takenNames: List<String> = emptyList(),
 ) {
-    var value by rememberSaveable { mutableStateOf(initialValue) }
+    var value by remember { mutableStateOf(initialValue) }
     val nameTaken = value.trim() in takenNames
     AlertDialog(
         onDismissRequest = onDismiss,

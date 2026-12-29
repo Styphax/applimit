@@ -171,9 +171,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
                 }
             }
             updateTicker()
-            serviceScope.launch {
-                repository.deleteRawEventsBefore(clock.millis() - RAW_EVENT_RETENTION_MILLIS)
-            }
+            deleteOldRawEvents()
 
             for (command in commands) {
                 ensureDayContext()
@@ -249,6 +247,12 @@ class AppLimitAccessibilityService : AccessibilityService() {
         persist(initialChange.finalizedSessions + resyncChange.finalizedSessions)
     }
 
+    private fun deleteOldRawEvents() {
+        serviceScope.launch {
+            repository.deleteRawEventsBefore(clock.millis() - RAW_EVENT_RETENTION_MILLIS)
+        }
+    }
+
     private suspend fun handleWindowChanged(command: TrackingCommand.WindowChanged) {
         val (packageName, className) = command.window
         val decision = packageClassifier.classify(packageName, className)
@@ -296,6 +300,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private suspend fun handleScreenChanged(command: TrackingCommand.ScreenChanged) {
         val change = engine.onDeviceStateChanged(command.deviceState)
         val outcome = enforceForeground(change, command.deviceState)
+        scheduleHardBlockExpiry()
         repository.insertRawEvent(
             RawUsageEventEntity(
                 timestampEpochMillis = command.timestampEpochMillis,
@@ -428,9 +433,8 @@ class AppLimitAccessibilityService : AccessibilityService() {
         evaluation: EnforcementEvaluator.Evaluation,
         hardBlock: EnforcementEvaluator.HardBlock,
     ) {
-        hardBlockExpiryJob?.cancel()
         val block = ActiveBlock(UUID.randomUUID().toString(), packageName, evaluation)
-        val shown = showBlock(block) {
+        showBlock(block) {
             overlays.showHardBlock(
                 title = "${appLabel(packageName)} ist gerade gesperrt",
                 reason = hardBlockReason(hardBlock.blockedTargets),
@@ -438,15 +442,21 @@ class AppLimitAccessibilityService : AccessibilityService() {
                 onAbort = { commands.trySend(TrackingCommand.AbortBlock(block.id)) },
             )
         }
-        if (shown && hardBlock.nextAllowedAt != null) {
-            hardBlockExpiryJob = serviceScope.launch {
-                delay((hardBlock.nextAllowedAt.toEpochMilli() - clock.millis()).coerceAtLeast(250L))
-                commands.send(TrackingCommand.ReevaluateHardBlock(block.id))
-            }
+        scheduleHardBlockExpiry()
+    }
+
+    /** The timer stops while the phone sleeps, so it restarts on every screen event. */
+    private fun scheduleHardBlockExpiry() {
+        hardBlockExpiryJob?.cancel()
+        val block = activeBlock ?: return
+        val nextAllowedAt = block.evaluation.hardBlock?.nextAllowedAt ?: return
+        hardBlockExpiryJob = serviceScope.launch {
+            delay((nextAllowedAt.toEpochMilli() - clock.millis()).coerceAtLeast(250L))
+            commands.send(TrackingCommand.ReevaluateHardBlock(block.id))
         }
     }
 
-    private fun showBlock(block: ActiveBlock, showOverlay: () -> Boolean): Boolean {
+    private fun showBlock(block: ActiveBlock, showOverlay: () -> Boolean) {
         activeBlock = block
         performGlobalAction(GLOBAL_ACTION_HOME)
         val shown = showOverlay()
@@ -455,7 +465,6 @@ class AppLimitAccessibilityService : AccessibilityService() {
             activeBlock = null
             notifier.notifyOverlayUnavailable()
         }
-        return shown
     }
 
     private fun clearActiveBlock() {
@@ -464,7 +473,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
         activeBlock = null
     }
 
-    /** The timer of a hard block does not run on while the phone sleeps. */
+    /** Covers a release time that passed while the phone slept. */
     private fun releaseExpiredHardBlock() {
         val block = activeBlock ?: return
         val nextAllowedAt = block.evaluation.hardBlock?.nextAllowedAt ?: return
@@ -538,10 +547,13 @@ class AppLimitAccessibilityService : AccessibilityService() {
             }
         }
         if (transition.dateChanged) {
+            // Load first: a timezone change can lead back to a date that is already stored,
+            // and the flush would overwrite its totals.
+            engine.synchronizeCounters(repository.restoreCounters(transition.date))
             persist(engine.tick().finalizedSessions)
             engine.dropCountersBefore(transition.date.minusDays(1))
-            engine.synchronizeCounters(repository.restoreCounters(transition.date))
             restoreTargetGrants(transition.date)
+            deleteOldRawEvents()
             if (activeBlock != null) {
                 clearActiveBlock()
                 performGlobalAction(GLOBAL_ACTION_HOME)
@@ -708,15 +720,22 @@ class AppLimitAccessibilityService : AccessibilityService() {
     }
 
     /** Reads only package/class metadata, ordered from the active top application window down. */
-    private fun readObservedWindows(): List<ObservedWindow> = windows
-        .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-        .sortedWith(
-            compareByDescending<AccessibilityWindowInfo> { it.isActive }
-                .thenByDescending { it.isFocused }
-                .thenByDescending { it.layer },
-        )
-        .mapNotNull { window -> readWindow { window.root } } +
-        listOfNotNull(readWindow { rootInActiveWindow })
+    private fun readObservedWindows(): List<ObservedWindow> {
+        val interactiveWindows = try {
+            windows
+        } catch (_: RuntimeException) {
+            emptyList()
+        }
+        return interactiveWindows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedWith(
+                compareByDescending<AccessibilityWindowInfo> { it.isActive }
+                    .thenByDescending { it.isFocused }
+                    .thenByDescending { it.layer },
+            )
+            .mapNotNull { window -> readWindow { window.root } } +
+            listOfNotNull(readWindow { rootInActiveWindow })
+    }
 
     /** Another app can close its window while it is being read. */
     private fun readWindow(readRoot: () -> AccessibilityNodeInfo?): ObservedWindow? = try {

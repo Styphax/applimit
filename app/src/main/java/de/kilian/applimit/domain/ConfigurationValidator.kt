@@ -6,7 +6,7 @@ import de.kilian.applimit.data.config.PlanInput
 import java.time.DayOfWeek
 import java.util.Locale
 
-/** Last check before configuration reaches Room; the screens already block invalid rule. */
+/** Last check before configuration reaches Room; the screens already block invalid input. */
 object ConfigurationValidator {
     fun requireValidPlans(plans: List<PlanInput>) {
         val names = plans.map { it.name.trim().lowercase(Locale.ROOT) }

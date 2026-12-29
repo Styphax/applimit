@@ -305,6 +305,25 @@ class UsageEngineTest {
     }
 
     @Test
+    fun zoneChangeBackToAStoredDateKeepsItsTotals() {
+        val clock = MutableClock(Instant.parse("2026-07-11T01:00:00Z"), ZoneId.of("Europe/Berlin"))
+        val engine = UsageEngine(clock)
+        engine.onForegroundChanged(APP_A, AVAILABLE)
+        clock.advanceBy(1_000L)
+
+        engine.updateZone(ZoneId.of("America/New_York"))
+        clock.advanceBy(5L)
+        engine.synchronizeCounters(
+            listOf(UsageEngine.DailyCounterSnapshot(LocalDate.parse("2026-07-10"), APP_A, 4, 60_000L)),
+        )
+        engine.tick()
+
+        val stored = engine.snapshot().counters.single { it.date == LocalDate.parse("2026-07-10") }
+        assertEquals(4, stored.openings)
+        assertEquals(60_005L, stored.durationMillis)
+    }
+
+    @Test
     fun droppingOldCountersKeepsYesterdayComplete() {
         val clock = MutableClock(Instant.parse("2026-07-10T23:59:00Z"))
         val engine = UsageEngine(clock)
