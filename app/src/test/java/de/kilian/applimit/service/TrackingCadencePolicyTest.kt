@@ -30,8 +30,16 @@ class TrackingCadencePolicyTest {
     }
 
     @Test
-    fun noLiveSessionStopsTicker() {
-        assertNull(TrackingCadencePolicy.intervalMillis(false, true, null, emptySet()))
+    fun noLiveSessionStopsTickerWhileTheScreenIsOff() {
+        assertNull(TrackingCadencePolicy.intervalMillis(false, false, null, emptySet()))
+    }
+
+    @Test
+    fun screenOnKeepsMaintenanceTickerToFindMissedAppStarts() {
+        assertEquals(
+            5_000L,
+            TrackingCadencePolicy.intervalMillis(false, true, null, emptySet()),
+        )
     }
 
     private companion object {

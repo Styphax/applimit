@@ -569,7 +569,8 @@ class AppLimitAccessibilityService : AccessibilityService() {
         stateChanged: Boolean = false,
     ) {
         val finalizedSessions = change.finalizedSessions + outcome.finalizedSessions
-        val flushDue = clock.millis() - lastFlushEpochMillis !in 0 until FLUSH_INTERVAL_MILLIS
+        val flushDue = engine.requiresTicking() &&
+            clock.millis() - lastFlushEpochMillis !in 0 until FLUSH_INTERVAL_MILLIS
         if (
             stateChanged || change.sessionStarted || outcome.blockReason != null ||
             finalizedSessions.isNotEmpty() || flushDue

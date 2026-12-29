@@ -37,8 +37,8 @@ session could not finalize because no ticker ran for unmonitored apps.
 ## The fix
 
 The service now checks the real accessibility window list (`getWindows()` /
-`rootInActiveWindow`) on every ignored overlay event and periodically while it
-considers any app to be foreground. It corrects the state only when the result is
+`rootInActiveWindow`) on every ignored overlay event and periodically while the screen
+is on, even if it considers no app to be foreground. It corrects the state only when the result is
 unambiguous. A lone transient window remains ignored.
 
 A 5-second maintenance ticker covers all open sessions so orphaned sessions finalize

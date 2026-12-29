@@ -1,6 +1,9 @@
 package de.kilian.applimit.service
 
-/** Keeps debounce sessions progressing without turning every tracked app into a 1-second poll. */
+/**
+ * Keeps debounce sessions progressing and finds app starts without a window event, without
+ * turning every tracked app into a 1-second poll.
+ */
 object TrackingCadencePolicy {
     fun intervalMillis(
         hasLiveSessions: Boolean,
@@ -8,7 +11,7 @@ object TrackingCadencePolicy {
         foregroundPackage: String?,
         monitoredPackages: Set<String>,
     ): Long? {
-        if (!hasLiveSessions) return null
+        if (!hasLiveSessions && !screenOn) return null
         return if (screenOn && foregroundPackage != null && foregroundPackage in monitoredPackages) {
             MONITORED_INTERVAL_MILLIS
         } else {

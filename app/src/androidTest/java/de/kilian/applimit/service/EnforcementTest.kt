@@ -3,6 +3,7 @@ package de.kilian.applimit.service
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.content.ComponentName
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -26,7 +27,9 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.BeforeClass
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -55,6 +58,7 @@ class EnforcementTest {
         shell("input keyevent WAKEUP")
         shell("wm dismiss-keyguard")
         home()
+        shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
         database.clearAllTables()
     }
 
@@ -103,7 +107,7 @@ class EnforcementTest {
     }
 
     @Test
-    fun blockedTimeWindowEndsWithTheScreen() {
+    fun blockedTimeWindowIsCountedOnceUntilItIsLeft() {
         // A one-minute window that is over, or still ahead just after midnight.
         val start = if (LocalTime.now().hour >= 1) 0 else 23 * 60
         startServiceWith(LimitRuleType.TIME_WINDOW, value = start, endMinute = start + 1)
@@ -113,8 +117,9 @@ class EnforcementTest {
         openTarget()
         assertEquals(1, blocks())
 
-        shell("input keyevent SLEEP")
+        blockButton("Zum Home-Screen")!!.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         waitFor("no block screen") { true.takeIf { blockWindow() == null } }
+        assertFalse(targetInFront())
     }
 
     private fun startServiceWith(
@@ -169,8 +174,11 @@ class EnforcementTest {
     }
 
     private fun blockWindow(): AccessibilityNodeInfo? = automation.windows
-        .firstOrNull { it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
-        ?.root?.takeIf { it.findAccessibilityNodeInfosByText("Home-Screen").isNotEmpty() }
+        .mapNotNull { it.root }
+        .firstOrNull {
+            it.packageName == context.packageName &&
+                it.findAccessibilityNodeInfosByText("Home-Screen").isNotEmpty()
+        }
 
     private fun blockButton(text: String): AccessibilityNodeInfo? =
         blockWindow()?.findAccessibilityNodeInfosByText(text)?.firstOrNull()
@@ -192,8 +200,15 @@ class EnforcementTest {
         ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
             .bufferedReader().use { it.readText().trim() }
 
-    private companion object {
-        const val TARGET = "com.android.settings"
-        const val ABORT = "Abbrechen und zum Home-Screen"
+    companion object {
+        /** The tests press keys, open apps and change settings, so they never run on a phone. */
+        @JvmStatic
+        @BeforeClass
+        fun requireEmulator() {
+            assumeTrue("Runs only on an emulator", Build.HARDWARE == "ranchu")
+        }
+
+        private const val TARGET = "com.android.settings"
+        private const val ABORT = "Abbrechen und zum Home-Screen"
     }
 }

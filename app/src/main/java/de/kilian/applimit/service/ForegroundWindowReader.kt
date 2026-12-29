@@ -15,7 +15,8 @@ class ForegroundWindowReader(private val service: AccessibilityService) {
 
     /**
      * Application windows from the active top window downwards. Each one is read only when the
-     * caller gets to it. With [activeOnly], picture-in-picture and background windows are left out.
+     * caller gets to it. Picture-in-picture is never included, other background windows only without
+     * [activeOnly].
      */
     fun applicationWindows(activeOnly: Boolean): Sequence<ObservedWindow> {
         val windows = try {
@@ -25,6 +26,7 @@ class ForegroundWindowReader(private val service: AccessibilityService) {
         }
         return windows
             .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .filterNot { it.isInPictureInPictureMode }
             .filter { !activeOnly || it.isActive || it.isFocused }
             .sortedWith(
                 compareByDescending<AccessibilityWindowInfo> { it.isActive }
