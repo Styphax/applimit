@@ -396,7 +396,6 @@ private fun PermissionStepCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.Top,
             ) {
                 Box(
                     modifier = Modifier
