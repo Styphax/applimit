@@ -14,28 +14,24 @@ class ConfigRepository private constructor(
 ) {
     private val dao = database.configDao()
 
-    /** Active configuration is emitted after any one-time M5 transition has completed. */
     fun observeConfiguration(): Flow<ConfigurationSnapshot> = database.invalidationTracker
         .createFlow(
             "monitored_apps",
             "app_groups",
             "plans",
             "limit_rules",
-            "pending_changes",
             emitInitialState = true,
         )
         .map { getConfiguration() }
         .distinctUntilChanged()
 
     suspend fun getConfiguration(): ConfigurationSnapshot = database.withTransaction {
-        applyLegacyPendingChanges()
         readConfiguration()
     }
 
     suspend fun replaceMonitoredApps(apps: List<MonitoredAppInput>) {
         ConfigurationValidator.validateMonitoredApps(apps).requireValid()
         database.withTransaction {
-            applyLegacyPendingChanges()
             val existingByPackage = dao.getMonitoredApps().associateBy { it.packageName }
             val desiredByPackage = apps.associateBy { it.packageName }
 
@@ -62,14 +58,12 @@ class ConfigRepository private constructor(
     }
 
     suspend fun createGroup(name: String): Long = database.withTransaction {
-        applyLegacyPendingChanges()
         dao.insertGroup(AppGroupEntity(name = normalizedName(name, "Group")))
     }
 
     suspend fun renameGroup(groupId: Long, name: String) {
         require(groupId > 0L) { "Group id must be positive" }
         database.withTransaction {
-            applyLegacyPendingChanges()
             check(dao.updateGroupName(groupId, normalizedName(name, "Group")) == 1) {
                 "Unknown group id: $groupId"
             }
@@ -79,7 +73,6 @@ class ConfigRepository private constructor(
     suspend fun deleteGroup(groupId: Long) {
         require(groupId > 0L) { "Group id must be positive" }
         database.withTransaction {
-            applyLegacyPendingChanges()
             require(dao.groupExists(groupId)) { "Unknown group id: $groupId" }
             dao.deleteLimitRulesForTarget(TARGET_GROUP, groupId.toString())
             check(dao.deleteGroup(groupId) == 1)
@@ -90,7 +83,6 @@ class ConfigRepository private constructor(
         require(packageName.isNotBlank()) { "Package name must not be blank" }
         require(groupId == null || groupId > 0L) { "Group id must be positive" }
         database.withTransaction {
-            applyLegacyPendingChanges()
             require(dao.monitoredAppExists(packageName)) { "Unknown monitored app: $packageName" }
             require(groupId == null || dao.groupExists(groupId)) { "Unknown group id: $groupId" }
             check(dao.updateAppGroup(packageName, groupId) == 1)
@@ -100,7 +92,6 @@ class ConfigRepository private constructor(
     suspend fun replacePlans(plans: List<PlanInput>): List<UsagePlan> {
         ConfigurationValidator.validateWeekdayPartition(plans).requireValid()
         return database.withTransaction {
-            applyLegacyPendingChanges()
             applyPlanReplacement(plans)
         }
     }
@@ -122,7 +113,6 @@ class ConfigRepository private constructor(
         desiredRules.forEach { ConfigurationValidator.validateLimitRule(it).requireValid() }
 
         database.withTransaction {
-            applyLegacyPendingChanges()
             require(dao.planExists(planId)) { "Unknown plan id: $planId" }
             validateTarget(target)
             val (targetType, targetId) = target.toStorageTarget()
@@ -151,59 +141,6 @@ class ConfigRepository private constructor(
         plans = dao.getPlans().map(PlanEntity::toModel),
         limitRules = dao.getLimitRules().map(LimitRuleEntity::toModel),
     )
-
-    /**
-     * M5 may have left intended edits in the former queue. Apply every row, including
-     * future-dated rows, once and clear the table only after the whole transaction succeeds.
-     */
-    private suspend fun applyLegacyPendingChanges() {
-        val changes = dao.getLegacyPendingChanges()
-            .map(LegacyPendingChangeEntity::toLegacyChange)
-            .sortedWith(
-                compareBy<LegacyPendingChange> { it.kind.applyPriority() }
-                    .thenBy(LegacyPendingChange::createdAtEpochMillis)
-                    .thenBy(LegacyPendingChange::id),
-            )
-        changes.forEach { change -> applyLegacyPendingOperation(change.operation) }
-        if (changes.isNotEmpty()) dao.deleteAllLegacyPendingChanges()
-    }
-
-    private suspend fun applyLegacyPendingOperation(operation: LegacyPendingOperation) {
-        when (operation) {
-            is LegacyPendingOperation.RemoveApp -> {
-                dao.deleteLimitRulesForTarget(TARGET_APP, operation.packageName)
-                dao.deleteMonitoredApp(operation.packageName)
-            }
-            is LegacyPendingOperation.DeleteGroup -> {
-                dao.deleteLimitRulesForTarget(TARGET_GROUP, operation.groupId.toString())
-                dao.deleteGroup(operation.groupId)
-            }
-            is LegacyPendingOperation.AssignAppGroup -> {
-                if (dao.monitoredAppExists(operation.packageName) &&
-                    (operation.groupId == null || dao.groupExists(operation.groupId))
-                ) {
-                    dao.updateAppGroup(operation.packageName, operation.groupId)
-                }
-            }
-            is LegacyPendingOperation.ReplacePlans -> {
-                ConfigurationValidator.validateWeekdayPartition(operation.plans).requireValid()
-                applyPlanReplacement(operation.plans)
-            }
-            is LegacyPendingOperation.UpsertLimitRule -> {
-                val rule = operation.rule
-                if (dao.planExists(rule.planId) && targetExists(rule.target)) applyRule(rule)
-            }
-            is LegacyPendingOperation.DeleteLimitRule -> {
-                val (targetType, targetId) = operation.target.toStorageTarget()
-                dao.getLimitRule(
-                    operation.planId,
-                    targetType,
-                    targetId,
-                    operation.type.name,
-                )?.let { dao.deleteLimitRule(it.id) }
-            }
-        }
-    }
 
     private suspend fun applyPlanReplacement(plans: List<PlanInput>): List<UsagePlan> {
         val existingById = dao.getPlans().associateBy(PlanEntity::id)
@@ -268,20 +205,6 @@ class ConfigRepository private constructor(
         private const val TARGET_GROUP = "GROUP"
     }
 }
-
-private fun LegacyPendingChangeKind.applyPriority(): Int = when (this) {
-    LegacyPendingChangeKind.REPLACE_PLANS -> 0
-    LegacyPendingChangeKind.UPSERT_LIMIT_RULE, LegacyPendingChangeKind.DELETE_LIMIT_RULE -> 1
-    LegacyPendingChangeKind.ASSIGN_APP_GROUP -> 2
-    LegacyPendingChangeKind.REMOVE_APP, LegacyPendingChangeKind.DELETE_GROUP -> 3
-}
-
-private fun LegacyPendingChangeEntity.toLegacyChange() = LegacyPendingChange(
-    id = id,
-    kind = LegacyPendingChangeKind.valueOf(kind),
-    operation = LegacyPendingOperationCodec.decode(LegacyPendingChangeKind.valueOf(kind), payload),
-    createdAtEpochMillis = createdAtEpochMillis,
-)
 
 private fun normalizedName(name: String, kind: String): String = name.trim().also {
     require(it.isNotEmpty()) { "$kind name must not be blank" }

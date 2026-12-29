@@ -77,18 +77,3 @@ data class LimitRuleEntity(
     /** TIME_WINDOW exclusive end minute; null for amount rules. */
     val endMinute: Int?,
 )
-
-@Entity(
-    tableName = "pending_changes",
-    indices = [Index(value = ["applyOnDate"])],
-)
-data class LegacyPendingChangeEntity(
-    /** Compatibility-only row from M5; no new rows are written after schema v5. */
-    @PrimaryKey
-    val id: String,
-    val kind: String,
-    val payload: String,
-    val applyOnDate: String,
-    val createdAtEpochMillis: Long,
-    val summary: String,
-)

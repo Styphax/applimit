@@ -20,9 +20,6 @@ interface ConfigDao {
     @Query("SELECT * FROM limit_rules")
     suspend fun getLimitRules(): List<LimitRuleEntity>
 
-    @Query("SELECT * FROM pending_changes ORDER BY applyOnDate, createdAtEpochMillis, id")
-    suspend fun getLegacyPendingChanges(): List<LegacyPendingChangeEntity>
-
     @Query("SELECT EXISTS(SELECT 1 FROM monitored_apps WHERE packageName = :packageName)")
     suspend fun monitoredAppExists(packageName: String): Boolean
 
@@ -100,7 +97,4 @@ interface ConfigDao {
 
     @Query("DELETE FROM limit_rules WHERE targetType = :targetType AND targetId = :targetId")
     suspend fun deleteLimitRulesForTarget(targetType: String, targetId: String)
-
-    @Query("DELETE FROM pending_changes")
-    suspend fun deleteAllLegacyPendingChanges(): Int
 }
