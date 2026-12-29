@@ -472,9 +472,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private fun showBlock(block: ActiveBlock, showOverlay: () -> Boolean) {
         activeBlock = block
         performGlobalAction(GLOBAL_ACTION_HOME)
-        val shown = showOverlay()
-        performGlobalAction(GLOBAL_ACTION_HOME)
-        if (!shown) {
+        if (!showOverlay()) {
             activeBlock = null
             notifier.notifyOverlayUnavailable()
         }
