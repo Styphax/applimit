@@ -35,7 +35,8 @@ specification, with human acceptance checks on a real device after every milesto
   the detection pipeline help keep the app running under One UI's aggressive
   process management. Case study 3 covers the watchdog.
 - Unit tests cover the pure-Kotlin usage engine and limit rules with an injectable
-  clock. An automated on-device regression harness checks device behavior
+  clock. Three tests run the real accessibility service on an emulator
+  (`gradlew connectedE2eAndroidTest`), under their own application id. An automated on-device regression harness checks device behavior
   ([verify-device.ps1](verify-device.ps1)).
 
 ## Architecture
