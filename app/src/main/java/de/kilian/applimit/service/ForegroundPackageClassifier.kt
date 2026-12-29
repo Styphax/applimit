@@ -78,7 +78,8 @@ class ForegroundPackageClassifier(
                 PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()),
             )
             .mapNotNull { it.activityInfo?.packageName }
-            .toSet()
+            // Android Settings registers a fallback home screen for the time before unlock.
+            .toSet() - "com.android.settings"
     }
 
     private fun readKeyboardPackages(): Set<String> {
