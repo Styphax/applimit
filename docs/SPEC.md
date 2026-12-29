@@ -65,7 +65,7 @@ Device-Owner-Provisioning), Backup/Sync, Mehrgeräte-Support, Play-Store-Tauglic
 - Kotlin 2.x, Jetpack Compose + Material 3, Room, Single-Module-Projekt
 - Detection: `AccessibilityService` (`TYPE_WINDOW_STATE_CHANGED`) als primäre Quelle;
   Screen-on/off- und Unlock-Signale; Abgleich gegen die reale Fensterliste
-- Enforcement: Overlay der Bedienungshilfe (ohne eigene Berechtigung) plus `GLOBAL_ACTION_HOME`
+- Enforcement: Overlay (`SYSTEM_ALERT_WINDOW`) plus `GLOBAL_ACTION_HOME`
 - Engine: reine Kotlin-Klasse `UsageEngine` mit injizierbarer Clock — vollständig
   unit-testbar, keine Android-APIs
 - Persistenz-Robustheit: Zähler alle ~7 s und bei jedem Session-Ende flushen

@@ -6,6 +6,7 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.CountDownTimer
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -15,23 +16,22 @@ import android.widget.Space
 import android.widget.TextView
 import de.kilian.applimit.domain.EnforcementEvaluator.GrantVariant
 
-/**
- * Owns the two accessibility overlays used by enforcement. [context] must be the running
- * accessibility service: Android ties these windows to it, so they need no extra permission.
- */
-class EnforcementOverlayController(private val context: Context) {
-    private val windowManager = context.getSystemService(WindowManager::class.java)
+/** Owns the two SYSTEM_ALERT_WINDOW surfaces used by enforcement. */
+class EnforcementOverlayController(context: Context) {
+    private val appContext = context.applicationContext
+    private val windowManager = appContext.getSystemService(WindowManager::class.java)
     private var countdownView: TextView? = null
     private var blockView: View? = null
     private var frictionCountdown: CountDownTimer? = null
 
-    fun showMinuteCountdown(seconds: Int, label: String) {
+    fun showMinuteCountdown(seconds: Int, label: String): Boolean {
         countdownView?.let { existing ->
             existing.text = "$label · ${seconds}s"
-            return
+            return true
         }
+        if (!Settings.canDrawOverlays(appContext)) return false
 
-        val view = TextView(context).apply {
+        val view = TextView(appContext).apply {
             text = "$label · ${seconds}s"
             setTextColor(Color.WHITE)
             textSize = 14f
@@ -44,7 +44,7 @@ class EnforcementOverlayController(private val context: Context) {
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -52,8 +52,12 @@ class EnforcementOverlayController(private val context: Context) {
         ).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             x = dp(8)
+            // Above 0.8 Android blocks touches on the app below.
+            alpha = 0.75f
         }
-        if (addViewSafely(view, params)) countdownView = view
+        return addViewSafely(view, params).also { added ->
+            if (added) countdownView = view
+        }
     }
 
     fun showFrictionBlock(
@@ -65,6 +69,7 @@ class EnforcementOverlayController(private val context: Context) {
     ): Boolean {
         dismissMinuteCountdown()
         dismissBlock()
+        if (!Settings.canDrawOverlays(appContext)) return false
 
         val waitSeconds = FRICTION_WAIT_MILLIS / 1_000L
         val countdown = blockText(waitSeconds.toString(), 58f, Typeface.BOLD)
@@ -75,7 +80,7 @@ class EnforcementOverlayController(private val context: Context) {
         )
         lateinit var allButtons: List<Button>
         val confirmButtons = GrantVariant.entries.map { variant ->
-            Button(context).apply {
+            Button(appContext).apply {
                 text = confirmationLabel(variant)
                 isEnabled = false
                 setOnClickListener {
@@ -84,7 +89,7 @@ class EnforcementOverlayController(private val context: Context) {
                 }
             }
         }
-        val abortButton = Button(context).apply {
+        val abortButton = Button(appContext).apply {
             text = "Abbrechen und zum Home-Screen"
             setOnClickListener {
                 allButtons.forEach { it.isEnabled = false }
@@ -128,8 +133,9 @@ class EnforcementOverlayController(private val context: Context) {
     ): Boolean {
         dismissMinuteCountdown()
         dismissBlock()
+        if (!Settings.canDrawOverlays(appContext)) return false
 
-        val homeButton = Button(context).apply {
+        val homeButton = Button(appContext).apply {
             text = "Zum Home-Screen"
             setOnClickListener {
                 isEnabled = false
@@ -171,7 +177,7 @@ class EnforcementOverlayController(private val context: Context) {
         title: String,
         reason: String,
         extraViews: List<View>,
-    ): LinearLayout = LinearLayout(context).apply {
+    ): LinearLayout = LinearLayout(appContext).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         setPadding(dp(28), dp(44), dp(28), dp(44))
@@ -185,7 +191,7 @@ class EnforcementOverlayController(private val context: Context) {
     }
 
     private fun blockText(value: String, sizeSp: Float, style: Int): TextView =
-        TextView(context).apply {
+        TextView(appContext).apply {
             text = value
             setTextColor(Color.WHITE)
             textSize = sizeSp
@@ -193,14 +199,14 @@ class EnforcementOverlayController(private val context: Context) {
             gravity = Gravity.CENTER
         }
 
-    private fun spacer(heightDp: Int): Space = Space(context).apply {
+    private fun spacer(heightDp: Int): Space = Space(appContext).apply {
         layoutParams = LinearLayout.LayoutParams(1, dp(heightDp))
     }
 
     private fun fullScreenParams(): WindowManager.LayoutParams = WindowManager.LayoutParams(
         WindowManager.LayoutParams.MATCH_PARENT,
         WindowManager.LayoutParams.MATCH_PARENT,
-        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
         PixelFormat.OPAQUE,
@@ -221,7 +227,7 @@ class EnforcementOverlayController(private val context: Context) {
         try {
             windowManager.removeViewImmediate(view)
         } catch (_: RuntimeException) {
-            // The window can already be gone while the service is tearing down.
+            // The permission or display can disappear while the service is tearing down.
         }
     }
 
@@ -230,7 +236,7 @@ class EnforcementOverlayController(private val context: Context) {
         cornerRadius = radius
     }
 
-    private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
+    private fun dp(value: Int): Int = (value * appContext.resources.displayMetrics.density).toInt()
 
     private companion object {
         const val FRICTION_WAIT_MILLIS = 5_000L

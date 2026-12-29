@@ -25,6 +25,16 @@ internal fun Context.openAccessibilitySettings() {
     )
 }
 
+internal fun Context.openOverlaySettings() {
+    startFirstAvailable(
+        Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            "package:$packageName".toUri(),
+        ),
+        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION),
+    )
+}
+
 internal fun Context.openNotificationSettings() {
     startFirstAvailable(
         Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(

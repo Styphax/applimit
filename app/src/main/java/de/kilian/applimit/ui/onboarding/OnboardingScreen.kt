@@ -81,7 +81,7 @@ internal fun AppLimitOnboarding(
                 }
                 ScreenHeader(
                     title = "AppLimit einrichten",
-                    subtitle = "Fünf Schritte sorgen dafür, dass AppLimit auf deinem Galaxy zuverlässig arbeiten kann. Der Status wird automatisch aktualisiert, solange dieser Bildschirm geöffnet ist.",
+                    subtitle = "Sechs Schritte sorgen dafür, dass AppLimit auf deinem Galaxy zuverlässig arbeiten kann. Der Status wird automatisch aktualisiert, solange dieser Bildschirm geöffnet ist.",
                 )
             }
 
@@ -143,6 +143,17 @@ internal fun AppLimitOnboarding(
             item {
                 PermissionStepCard(
                     number = 3,
+                    title = "Über anderen Apps anzeigen",
+                    ready = setup.overlayGranted,
+                    details = "Aktiviere „Zulassen“, damit AppLimit Countdown und Sperrbildschirm über der limitierten App anzeigen kann.",
+                    primaryActionLabel = "Overlay-Freigabe öffnen",
+                    onPrimaryAction = { context.openOverlaySettings() },
+                )
+            }
+
+            item {
+                PermissionStepCard(
+                    number = 4,
                     title = "Benachrichtigungen erlauben",
                     ready = setup.notificationsGranted,
                     details = "Benachrichtigungen werden für Vorwarnungen, den dauerhaften Dienststatus und Watchdog-Hinweise benötigt.",
@@ -169,7 +180,7 @@ internal fun AppLimitOnboarding(
 
             item {
                 PermissionStepCard(
-                    number = 4,
+                    number = 5,
                     title = "Batterieoptimierung ausschalten",
                     ready = setup.batteryOptimizationIgnored,
                     details = "Bestätige die Systemabfrage, damit Android AppLimit nicht durch die normale Batterieoptimierung anhält. Der Status wird live geprüft.",
@@ -190,7 +201,7 @@ internal fun AppLimitOnboarding(
 
             item {
                 PermissionStepCard(
-                    number = 5,
+                    number = 6,
                     title = "In One UI niemals schlafen lassen",
                     ready = setup.neverSleepingAppConfirmed,
                     details = "Öffne die Akku-Einstellungen und gehe zu:\n\nGerätewartung → Akku → Hintergrundnutzungsgrenzen → Nie schlafende Apps (je nach One-UI-Text auch „Apps, die nie im Standby sind“).\n\nFüge AppLimit hinzu und stelle sicher, dass die Hintergrundnutzung nicht eingeschränkt ist. Android stellt dafür keinen verlässlichen Status-Check bereit. Falls der Watchdog nach einem One-UI-Update anschlägt, prüfe diese Einstellung und die Batterieoptimierung erneut.",
