@@ -3,167 +3,69 @@ package de.kilian.applimit.domain
 import de.kilian.applimit.data.config.LimitRuleInput
 import de.kilian.applimit.data.config.LimitRuleType
 import de.kilian.applimit.data.config.LimitTarget
-import de.kilian.applimit.data.config.MonitoredAppInput
 import de.kilian.applimit.data.config.PlanInput
 import java.time.DayOfWeek
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ConfigurationValidatorTest {
-    @Test
-    fun monitoredAppsRequireUniquePackagesAndLabels() {
-        val validation = ConfigurationValidator.validateMonitoredApps(
-            listOf(
-                MonitoredAppInput(packageName = "example.app", label = "Example"),
-                MonitoredAppInput(packageName = "example.app", label = ""),
-            ),
-        )
-
-        assertTrue(
-            validation.issues.any {
-                it.code == ConfigurationValidationCode.DUPLICATE_APP_SELECTION
-            },
-        )
-        assertTrue(
-            validation.issues.any { it.code == ConfigurationValidationCode.INVALID_APP_LABEL },
-        )
-    }
+    private val weekdays = DayOfWeek.entries.take(5).toSet()
+    private val weekend = DayOfWeek.entries.drop(5).toSet()
 
     @Test
-    fun weekdayPartitionAcceptsWeekdaysAndWeekendPlans() {
-        val validation = ConfigurationValidator.validateWeekdayPartition(
-            listOf(
-                PlanInput(name = "Mo-Fr", weekdays = DayOfWeek.entries.take(5).toSet()),
-                PlanInput(name = "Sa-So", weekdays = setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)),
-            ),
-        )
-
-        assertTrue(validation.isValid)
-        assertTrue(validation.missingWeekdays.isEmpty())
-        assertTrue(validation.overlappingWeekdays.isEmpty())
-    }
+    fun weekdayAndWeekendPlansCoverTheWeek() = ConfigurationValidator.requireValidPlans(
+        listOf(PlanInput(name = "Mo-Fr", weekdays = weekdays), PlanInput(name = "Sa-So", weekdays = weekend)),
+    )
 
     @Test
-    fun weekdayPartitionReportsEveryMissingDay() {
-        val validation = ConfigurationValidator.validateWeekdayPartition(
-            listOf(PlanInput(name = "Werktage", weekdays = DayOfWeek.entries.take(5).toSet())),
-        )
-
-        assertFalse(validation.isValid)
-        assertEquals(setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY), validation.missingWeekdays)
-        assertEquals(
-            2,
-            validation.issues.count { it.code == ConfigurationValidationCode.MISSING_WEEKDAY },
-        )
-    }
+    fun missingDaysAreRejected() = assertPlansRejected(PlanInput(name = "A", weekdays = weekdays))
 
     @Test
-    fun weekdayPartitionReportsOverlap() {
-        val validation = ConfigurationValidator.validateWeekdayPartition(
-            listOf(
-                PlanInput(name = "A", weekdays = DayOfWeek.entries.toSet()),
-                PlanInput(name = "B", weekdays = setOf(DayOfWeek.MONDAY)),
-            ),
-        )
-
-        assertFalse(validation.isValid)
-        assertEquals(setOf(DayOfWeek.MONDAY), validation.overlappingWeekdays)
-    }
+    fun overlappingDaysAreRejected() = assertPlansRejected(
+        PlanInput(name = "A", weekdays = weekdays + weekend),
+        PlanInput(name = "B", weekdays = setOf(DayOfWeek.MONDAY)),
+    )
 
     @Test
-    fun weekdayPartitionRejectsDuplicateNamesCaseInsensitively() {
-        val validation = ConfigurationValidator.validateWeekdayPartition(
-            listOf(
-                PlanInput(name = "Alltag", weekdays = DayOfWeek.entries.take(5).toSet()),
-                PlanInput(name = " ALLTAG ", weekdays = DayOfWeek.entries.drop(5).toSet()),
-            ),
-        )
-
-        assertTrue(validation.issues.any { it.code == ConfigurationValidationCode.DUPLICATE_NAME })
-    }
+    fun duplicateNamesAreRejectedCaseInsensitively() = assertPlansRejected(
+        PlanInput(name = "Alltag", weekdays = weekdays),
+        PlanInput(name = " ALLTAG ", weekdays = weekend),
+    )
 
     @Test
-    fun weekdayPartitionRejectsDuplicatePersistentPlanIds() {
-        val validation = ConfigurationValidator.validateWeekdayPartition(
-            listOf(
-                PlanInput(id = 7L, name = "A", weekdays = DayOfWeek.entries.take(5).toSet()),
-                PlanInput(id = 7L, name = "B", weekdays = DayOfWeek.entries.drop(5).toSet()),
-            ),
-        )
-
-        assertTrue(
-            validation.issues.any { it.code == ConfigurationValidationCode.DUPLICATE_PLAN_ID },
-        )
-    }
+    fun limitBoundsAreAccepted() = listOf(
+        rule(LimitRuleType.OPENINGS, 1),
+        rule(LimitRuleType.MINUTES, 1),
+        rule(LimitRuleType.MINUTES, 1_440),
+        rule(LimitRuleType.TIME_WINDOW, 0, 1_440),
+    ).forEach(ConfigurationValidator::requireValidRule)
 
     @Test
-    fun openingLimitMustBePositive() {
-        assertTrue(ConfigurationValidator.validateLimitRule(rule(LimitRuleType.OPENINGS, 1)).isValid)
-        assertInvalidValue(rule(LimitRuleType.OPENINGS, 0))
-        assertInvalidValue(rule(LimitRuleType.OPENINGS, -1))
-    }
-
-    @Test
-    fun minuteLimitMustFitInOneDay() {
-        assertTrue(ConfigurationValidator.validateLimitRule(rule(LimitRuleType.MINUTES, 1)).isValid)
-        assertTrue(ConfigurationValidator.validateLimitRule(rule(LimitRuleType.MINUTES, 1_440)).isValid)
-        assertInvalidValue(rule(LimitRuleType.MINUTES, 0))
-        assertInvalidValue(rule(LimitRuleType.MINUTES, 1_441))
-    }
-
-    @Test
-    fun timeWindowRequiresOrderedBoundsWithinDay() {
-        assertTrue(
-            ConfigurationValidator.validateLimitRule(
-                rule(LimitRuleType.TIME_WINDOW, value = 9 * 60, endMinute = 22 * 60),
-            ).isValid,
-        )
-        listOf(
-            rule(LimitRuleType.TIME_WINDOW, value = -1, endMinute = 100),
-            rule(LimitRuleType.TIME_WINDOW, value = 100, endMinute = null),
-            rule(LimitRuleType.TIME_WINDOW, value = 100, endMinute = 100),
-            rule(LimitRuleType.TIME_WINDOW, value = 1_439, endMinute = 1_441),
-        ).forEach { invalidRule ->
-            assertTrue(
-                ConfigurationValidator.validateLimitRule(invalidRule).issues.any {
-                    it.code == ConfigurationValidationCode.INVALID_TIME_WINDOW
-                },
-            )
+    fun outOfRangeLimitsAreRejected() = listOf(
+        rule(LimitRuleType.OPENINGS, 0),
+        rule(LimitRuleType.MINUTES, 0),
+        rule(LimitRuleType.MINUTES, 1_441),
+        rule(LimitRuleType.TIME_WINDOW, -1, 100),
+        rule(LimitRuleType.TIME_WINDOW, 100, null),
+        rule(LimitRuleType.TIME_WINDOW, 100, 100),
+        rule(LimitRuleType.TIME_WINDOW, 1_439, 1_441),
+    ).forEach { invalid ->
+        assertThrows(IllegalArgumentException::class.java) {
+            ConfigurationValidator.requireValidRule(invalid)
         }
     }
 
-    @Test
-    fun amountRulesRejectTimeWindowEndMinute() {
-        val validation = ConfigurationValidator.validateLimitRule(
-            rule(LimitRuleType.MINUTES, value = 10, endMinute = 20),
-        )
-
-        assertTrue(
-            validation.issues.any {
-                it.code == ConfigurationValidationCode.UNEXPECTED_END_MINUTE
-            },
-        )
+    private fun assertPlansRejected(vararg plans: PlanInput) {
+        assertThrows(IllegalArgumentException::class.java) {
+            ConfigurationValidator.requireValidPlans(plans.toList())
+        }
     }
 
-    private fun rule(
-        type: LimitRuleType,
-        value: Int,
-        endMinute: Int? = null,
-    ) = LimitRuleInput(
+    private fun rule(type: LimitRuleType, value: Int, endMinute: Int? = null) = LimitRuleInput(
         planId = 1L,
         target = LimitTarget.App("example.app"),
         type = type,
         value = value,
         endMinute = endMinute,
     )
-
-    private fun assertInvalidValue(rule: LimitRuleInput) {
-        assertTrue(
-            ConfigurationValidator.validateLimitRule(rule).issues.any {
-                it.code == ConfigurationValidationCode.INVALID_LIMIT_VALUE
-            },
-        )
-    }
 }

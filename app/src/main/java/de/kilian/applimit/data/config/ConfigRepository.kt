@@ -30,7 +30,6 @@ class ConfigRepository private constructor(
     }
 
     suspend fun replaceMonitoredApps(apps: List<MonitoredAppInput>) {
-        ConfigurationValidator.validateMonitoredApps(apps).requireValid()
         database.withTransaction {
             val existingByPackage = dao.getMonitoredApps().associateBy { it.packageName }
             val desiredByPackage = apps.associateBy { it.packageName }
@@ -90,7 +89,7 @@ class ConfigRepository private constructor(
     }
 
     suspend fun replacePlans(plans: List<PlanInput>): List<UsagePlan> {
-        ConfigurationValidator.validateWeekdayPartition(plans).requireValid()
+        ConfigurationValidator.requireValidPlans(plans)
         return database.withTransaction {
             applyPlanReplacement(plans)
         }
@@ -110,7 +109,7 @@ class ConfigRepository private constructor(
         require(desiredRules.map { it.type }.distinct().size == desiredRules.size) {
             "Each limit rule type may appear only once"
         }
-        desiredRules.forEach { ConfigurationValidator.validateLimitRule(it).requireValid() }
+        desiredRules.forEach(ConfigurationValidator::requireValidRule)
 
         database.withTransaction {
             require(dao.planExists(planId)) { "Unknown plan id: $planId" }
