@@ -4,6 +4,7 @@ import de.kilian.applimit.data.config.ConfigurationSnapshot
 import de.kilian.applimit.data.config.LimitRule
 import de.kilian.applimit.data.config.LimitRuleType
 import de.kilian.applimit.data.config.LimitTarget
+import de.kilian.applimit.data.usage.BlockCount
 import de.kilian.applimit.data.usage.DailyCounterEntity
 import de.kilian.applimit.data.usage.DailyLimitGrantEntity
 import de.kilian.applimit.data.usage.FrictionEventEntity
@@ -19,8 +20,12 @@ data class DashboardTargetSummary(
     val minuteLimit: Int?,
     val grantedOpenings: Int,
     val grantedMinutes: Int,
-    val frictionPassages: Int,
-    val limitHits: Int,
+    /** Block screens shown for the target's apps. Null for days before blocks were counted. */
+    val blocks: Int?,
+    /** Extensions confirmed in the target's apps. */
+    val extensions: Int,
+    /** At the limit now, or blocked or extended on this day. */
+    val highlighted: Boolean,
 )
 
 data class UnmonitoredAppSummary(
@@ -57,6 +62,7 @@ object DashboardAggregator {
         counters: List<DailyCounterEntity>,
         grants: List<DailyLimitGrantEntity>,
         frictionEvents: List<FrictionEventEntity>,
+        blockCounts: List<BlockCount>,
         trackedLabels: Map<String, String>,
     ): DashboardDaySummary {
         // The lists can still hold the previously selected day until the new query returns.
@@ -64,6 +70,7 @@ object DashboardAggregator {
         val dayCounters = counters.filter { it.date == day }
         val dayGrants = grants.filter { it.date == day }
         val dayEvents = frictionEvents.filter { it.date == day }
+        val dayBlocks = blockCounts.filter { it.date == day }
         val activePlan = configuration.plans.firstOrNull { date.dayOfWeek in it.weekdays }
         val rules = configuration.limitRules.filter { it.planId == activePlan?.id }
 
@@ -76,7 +83,9 @@ object DashboardAggregator {
                 counters = dayCounters.filter { it.packageName in packages },
                 rules = rules.filter { it.target == target },
                 grant = dayGrants.firstOrNull { it.target == target },
-                frictionEvents = dayEvents,
+                extensions = dayEvents.count { it.triggeringPackageName in packages },
+                blocks = dayBlocks.filter { it.packageName in packages }.sumOf { it.blocks }
+                    .takeIf { date >= FIRST_DAY_WITH_BLOCKS },
             )
         }
 
@@ -139,7 +148,8 @@ object DashboardAggregator {
         counters: List<DailyCounterEntity>,
         rules: List<LimitRule>,
         grant: DailyLimitGrantEntity?,
-        frictionEvents: List<FrictionEventEntity>,
+        extensions: Int,
+        blocks: Int?,
     ): DashboardTargetSummary {
         val openings = counters.sumOf(DailyCounterEntity::openings)
         val durationMillis = counters.sumOf(DailyCounterEntity::durationMillis)
@@ -147,7 +157,6 @@ object DashboardAggregator {
         val minuteLimit = rules.firstOrNull { it.type == LimitRuleType.MINUTES }?.value
         val grantedOpenings = grant?.grantedOpenings ?: 0
         val grantedMinutes = grant?.grantedMinutes ?: 0
-        val passagesForOwnLimit = frictionEvents.count { it.concerns(target) }
         val currentlyAtLimit =
             (openingLimit != null && openings > openingLimit + grantedOpenings) ||
                 (minuteLimit != null && durationMillis >=
@@ -163,21 +172,13 @@ object DashboardAggregator {
             minuteLimit = minuteLimit,
             grantedOpenings = grantedOpenings,
             grantedMinutes = grantedMinutes,
-            frictionPassages = frictionEvents.count { event ->
-                event.concerns(target) ||
-                    target == LimitTarget.App(event.triggeringPackageName)
-            },
-            limitHits = passagesForOwnLimit + if (currentlyAtLimit) 1 else 0,
+            blocks = blocks,
+            extensions = extensions,
+            highlighted = currentlyAtLimit || extensions > 0 || (blocks ?: 0) > 0,
         )
     }
 
-    /** True if the limit that was extended belongs to [target]. */
-    private fun FrictionEventEntity.concerns(target: LimitTarget): Boolean =
-        if (targetType == FrictionEventEntity.MULTIPLE) {
-            target.storageKey in targetId.split(',')
-        } else {
-            LimitTarget.fromStorage(targetType, targetId) == target
-        }
-
+    /** Version 1.1, the first one that logs every block, was released the day before. */
+    private val FIRST_DAY_WITH_BLOCKS = LocalDate.of(2026, 12, 30)
     private const val MILLIS_PER_MINUTE = 60_000L
 }

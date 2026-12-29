@@ -352,7 +352,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
     }
 
     /** Warns about or blocks the app that the engine currently has in the foreground. */
-    private fun enforceForeground(
+    private suspend fun enforceForeground(
         usageChange: UsageEngine.Change,
         deviceState: DeviceStateSnapshot,
     ): EnforcementOutcome {
@@ -372,11 +372,13 @@ class AppLimitAccessibilityService : AccessibilityService() {
         if (evaluation.hardBlock != null) {
             val finalized = rejectForeground(usageChange, deviceState)
             activateHardBlock(packageName, evaluation, evaluation.hardBlock)
+            logBlock(packageName, "BLOCKED_TIME_WINDOW")
             return EnforcementOutcome(finalized, "BLOCKED_TIME_WINDOW")
         }
         if (evaluation.requiresFriction) {
             val finalized = rejectForeground(usageChange, deviceState)
             activateFrictionBlock(packageName, evaluation)
+            logBlock(packageName, "BLOCKED_FRICTION")
             return EnforcementOutcome(finalized, "BLOCKED_FRICTION")
         }
 
@@ -388,6 +390,22 @@ class AppLimitAccessibilityService : AccessibilityService() {
             notifier.notifyOverlayUnavailable()
         }
         return EnforcementOutcome()
+    }
+
+    private suspend fun logBlock(packageName: String, reason: String) {
+        // Null if the block screen could not be shown.
+        if (activeBlock == null) return
+        repository.insertRawEvent(
+            RawUsageEventEntity(
+                timestampEpochMillis = clock.millis(),
+                eventType = RawUsageEventEntity.BLOCK_SHOWN,
+                reportedPackage = packageName,
+                resolvedPackage = packageName,
+                decision = reason,
+                className = null,
+                screenOn = true,
+            ),
+        )
     }
 
     private fun evaluate(packageName: String) = evaluator.evaluate(

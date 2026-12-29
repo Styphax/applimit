@@ -7,13 +7,16 @@ import de.kilian.applimit.data.config.LimitRuleType
 import de.kilian.applimit.data.config.LimitTarget
 import de.kilian.applimit.data.config.MonitoredApp
 import de.kilian.applimit.data.config.UsagePlan
+import de.kilian.applimit.data.usage.BlockCount
 import de.kilian.applimit.data.usage.DailyCounterEntity
 import de.kilian.applimit.data.usage.DailyLimitGrantEntity
 import de.kilian.applimit.data.usage.FrictionEventEntity
 import java.time.DayOfWeek
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DashboardAggregatorTest {
@@ -30,7 +33,7 @@ class DashboardAggregatorTest {
         assertEquals(0, alpha.openings)
         assertEquals(0L, alpha.durationMillis)
         assertEquals(10, alpha.openingLimit)
-        assertEquals(0, alpha.limitHits)
+        assertFalse(alpha.highlighted)
         assertEquals(emptyList<Any>(), summary.unmonitoredApps)
     }
 
@@ -65,11 +68,40 @@ class DashboardAggregatorTest {
         assertEquals(360_000L, group.durationMillis)
         assertEquals(15, group.minuteLimit)
         assertEquals(5, group.grantedMinutes)
-        assertEquals(1, group.frictionPassages)
-        assertEquals(1, group.limitHits)
+        assertEquals(1, group.extensions)
         val beta = summary.apps.single { it.label == "Beta" }
-        assertEquals(1, beta.frictionPassages)
-        assertEquals(0, beta.limitHits)
+        assertEquals(1, beta.extensions)
+        assertTrue(beta.highlighted)
+        val alpha = summary.apps.single { it.label == "Alpha" }
+        assertEquals(0, alpha.extensions)
+        assertFalse(alpha.highlighted)
+    }
+
+    @Test
+    fun `blocks count per app and group and ignore other days`() {
+        val date = LocalDate.of(2026, 12, 30)
+        val summary = day(
+            date = date,
+            blockCounts = listOf(
+                BlockCount(date.toString(), ALPHA, 3),
+                BlockCount(date.toString(), BETA, 1),
+                BlockCount(date.minusDays(1).toString(), ALPHA, 9),
+            ),
+        )
+
+        assertEquals(4, summary.groups.single().blocks)
+        val alpha = summary.apps.single { it.label == "Alpha" }
+        assertEquals(3, alpha.blocks)
+        assertEquals(0, alpha.extensions)
+        assertTrue(alpha.highlighted)
+    }
+
+    @Test
+    fun `days before blocks were logged have no block count`() {
+        val date = LocalDate.of(2026, 12, 29)
+        val summary = day(date = date, blockCounts = listOf(BlockCount(date.toString(), ALPHA, 1)))
+
+        assertNull(summary.apps.single { it.label == "Alpha" }.blocks)
     }
 
     @Test
@@ -114,16 +146,19 @@ class DashboardAggregatorTest {
     }
 
     private fun day(
+        date: LocalDate = monday,
         counters: List<DailyCounterEntity> = emptyList(),
         grants: List<DailyLimitGrantEntity> = emptyList(),
         frictionEvents: List<FrictionEventEntity> = emptyList(),
+        blockCounts: List<BlockCount> = emptyList(),
         trackedLabels: Map<String, String> = emptyMap(),
     ) = DashboardAggregator.aggregateDay(
-        monday,
+        date,
         configuration(),
         counters,
         grants,
         frictionEvents,
+        blockCounts,
         trackedLabels,
     )
 

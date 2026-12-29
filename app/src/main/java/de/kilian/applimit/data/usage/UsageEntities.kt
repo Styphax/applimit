@@ -91,4 +91,16 @@ data class RawUsageEventEntity(
     val decision: String,
     val className: String?,
     val screenOn: Boolean,
+) {
+    companion object {
+        /** One block screen shown for resolvedPackage. The dashboard counts these. */
+        const val BLOCK_SHOWN = "BLOCK_SHOWN"
+    }
+}
+
+/** How often one app was blocked on [date]. */
+data class BlockCount(
+    val date: String,
+    val packageName: String,
+    val blocks: Int,
 )

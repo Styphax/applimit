@@ -120,6 +120,7 @@ fun DashboardHost(
             counters = dayData.counters,
             grants = dayData.targetGrants,
             frictionEvents = dayData.frictionEvents,
+            blockCounts = dayData.blockCounts,
             trackedLabels = labels,
         )
     }
@@ -405,7 +406,7 @@ private fun DateSelector(
 private fun TargetDayCard(summary: DashboardTargetSummary) {
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = if (summary.limitHits > 0) {
+            containerColor = if (summary.highlighted) {
                 MaterialTheme.colorScheme.tertiaryContainer
             } else {
                 MaterialTheme.colorScheme.surfaceContainer
@@ -467,9 +468,12 @@ private fun TargetDayCard(summary: DashboardTargetSummary) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Limit-Treffer: ${summary.limitHits}", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    "Friction: ${summary.frictionPassages}",
+                    summary.blocks?.let { "Blockiert: $it" } ?: "Blockiert: nicht erfasst",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "Verlängert: ${summary.extensions}",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                 )

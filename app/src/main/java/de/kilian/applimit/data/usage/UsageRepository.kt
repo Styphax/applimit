@@ -21,6 +21,7 @@ class UsageRepository(context: Context) {
         val counters: List<DailyCounterEntity> = emptyList(),
         val targetGrants: List<DailyLimitGrantEntity> = emptyList(),
         val frictionEvents: List<FrictionEventEntity> = emptyList(),
+        val blockCounts: List<BlockCount> = emptyList(),
     )
 
     private val database = AppLimitDatabase.get(context)
@@ -118,9 +119,7 @@ class UsageRepository(context: Context) {
     }
 
     fun observeDebugDay(date: LocalDate): Flow<DebugDay> {
-        val zoneId = ZoneId.systemDefault()
-        val dayStart = date.atStartOfDay(zoneId).toInstant().toEpochMilli()
-        val dayEnd = date.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val (dayStart, dayEnd) = dayBounds(date)
         return combine(
             dao.observeDailyCounters(date.toString()),
             dao.observeSessionsForDay(dayStart, dayEnd),
@@ -129,12 +128,22 @@ class UsageRepository(context: Context) {
         )
     }
 
-    fun observeDashboardDay(date: LocalDate): Flow<DashboardDay> = combine(
-        dao.observeDailyCounters(date.toString()),
-        dao.observeDailyLimitGrants(date.toString()),
-        dao.observeFrictionEventsInRange(date.toString(), date.toString()),
-        ::DashboardDay,
-    )
+    fun observeDashboardDay(date: LocalDate): Flow<DashboardDay> {
+        val (dayStart, dayEnd) = dayBounds(date)
+        return combine(
+            dao.observeDailyCounters(date.toString()),
+            dao.observeDailyLimitGrants(date.toString()),
+            dao.observeFrictionEventsInRange(date.toString(), date.toString()),
+            dao.observeBlockCounts(date.toString(), dayStart, dayEnd),
+            ::DashboardDay,
+        )
+    }
+
+    private fun dayBounds(date: LocalDate): Pair<Long, Long> {
+        val zoneId = ZoneId.systemDefault()
+        return date.atStartOfDay(zoneId).toInstant().toEpochMilli() to
+            date.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+    }
 
     fun observeCounters(
         startDate: LocalDate,

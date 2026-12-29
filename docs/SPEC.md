@@ -21,7 +21,7 @@ Featureset v1:
 - Vorwarnungen: Notification bei 80 % des Zeitbudgets bzw. nach Verbrauch der vorletzten
   Öffnung; dezentes Countdown-Overlay in der letzten Minute
 - Friction-Block mit unbegrenzten Durchgängen (siehe Verhaltensmodell)
-- Statistik-Dashboard: Öffnungen, Nutzungszeit, Limit-Treffer und Friction-Durchgänge
+- Statistik-Dashboard: Öffnungen, Nutzungszeit, Blockierungen und Verlängerungen
   pro App/Gruppe und Tag; Wochentrends
 
 Explizit nicht in v1: Manipulationsschutz gegen sich selbst (Deinstallation oder
@@ -76,8 +76,8 @@ Device-Owner-Provisioning), Backup/Sync, Mehrgeräte-Support, Play-Store-Tauglic
 `App`, `Group`, `Plan` (Wochentags-Set), `LimitRule` (Ziel App/Gruppe; Typ
 Öffnungen/Minuten/Zeitfenster), `UsageSession`, `DailyCounter`, `DailyLimitGrant`
 (gewährte Extensions je Ziel und Tag), `FrictionEvent`, `RawUsageEvent` (Roh-Events zur
-Fehlersuche, 30 Tage). Historisierung von Anfang an — Sessions und Tageszähler werden nie
-gelöscht.
+Fehlersuche, 30 Tage; Blockierungen bleiben für das Dashboard dauerhaft). Historisierung
+von Anfang an — Sessions und Tageszähler werden nie gelöscht.
 
 ## 6. Meilensteine (je mit Abnahmekriterium)
 
