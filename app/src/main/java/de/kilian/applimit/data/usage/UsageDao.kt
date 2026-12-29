@@ -105,15 +105,9 @@ interface UsageDao {
         dayEndEpochMillis: Long,
     ): Flow<List<BlockCount>>
 
-    @Query(
-        """
-        SELECT * FROM friction_events
-        WHERE date >= :startDate AND date <= :endDate
-        ORDER BY timestampEpochMillis DESC, id DESC
-        """,
-    )
-    fun observeFrictionEventsInRange(
-        startDate: String,
-        endDate: String,
-    ): Flow<List<FrictionEventEntity>>
+    @Query("SELECT * FROM friction_events WHERE date = :date")
+    fun observeFrictionEvents(date: String): Flow<List<FrictionEventEntity>>
+
+    @Query("SELECT * FROM friction_events ORDER BY timestampEpochMillis DESC, id DESC")
+    fun observeFrictionEvents(): Flow<List<FrictionEventEntity>>
 }

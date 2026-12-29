@@ -133,7 +133,7 @@ class UsageRepository(context: Context) {
         return combine(
             dao.observeDailyCounters(date.toString()),
             dao.observeDailyLimitGrants(date.toString()),
-            dao.observeFrictionEventsInRange(date.toString(), date.toString()),
+            dao.observeFrictionEvents(date.toString()),
             dao.observeBlockCounts(date.toString(), dayStart, dayEnd),
             ::DashboardDay,
         )
@@ -151,9 +151,5 @@ class UsageRepository(context: Context) {
     ): Flow<List<DailyCounterEntity>> =
         dao.observeDailyCountersInRange(startDate.toString(), endDate.toString())
 
-    fun observeFrictionHistory(
-        startDate: LocalDate,
-        endDate: LocalDate,
-    ): Flow<List<FrictionEventEntity>> =
-        dao.observeFrictionEventsInRange(startDate.toString(), endDate.toString())
+    fun observeFrictionHistory(): Flow<List<FrictionEventEntity>> = dao.observeFrictionEvents()
 }

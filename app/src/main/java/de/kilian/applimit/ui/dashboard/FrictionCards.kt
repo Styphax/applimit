@@ -80,4 +80,4 @@ private fun String.ruleLabel(): String = when (this) {
 
 private fun formatTimestamp(epochMillis: Long): String = Instant.ofEpochMilli(epochMillis)
     .atZone(ZoneId.systemDefault())
-    .format(DateTimeFormatter.ofPattern("dd.MM. · HH:mm", Locale.GERMANY))
+    .format(DateTimeFormatter.ofPattern("dd.MM.yy · HH:mm", Locale.GERMANY))

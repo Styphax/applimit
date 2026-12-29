@@ -17,12 +17,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,7 +64,6 @@ fun DashboardHost(
     // Null follows the current day across midnight.
     var pickedDate by rememberSaveable { mutableStateOf<LocalDate?>(null) }
     val selectedDate = pickedDate ?: today
-    var historyDays by rememberSaveable { mutableIntStateOf(90) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -82,9 +79,8 @@ fun DashboardHost(
     val weekCounters by remember(repository, weekStart, today) {
         repository.observeCounters(weekStart, today)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val historyStart = today.minusDays(historyDays.toLong() - 1L)
-    val frictionHistory by remember(repository, historyStart, today) {
-        repository.observeFrictionHistory(historyStart, today)
+    val frictionHistory by remember(repository) {
+        repository.observeFrictionHistory()
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val labels = remember(configuration, knownAppLabels) {
@@ -110,9 +106,7 @@ fun DashboardHost(
         knownAppLabels = labels,
         today = today,
         selectedDate = selectedDate,
-        historyDays = historyDays,
         onSelectDate = { date -> pickedDate = date.takeIf { it < today } },
-        onLoadOlderHistory = { historyDays += 90 },
         modifier = modifier,
     )
 }
@@ -126,9 +120,7 @@ private fun DashboardScreen(
     knownAppLabels: Map<String, String>,
     today: LocalDate,
     selectedDate: LocalDate,
-    historyDays: Int,
     onSelectDate: (LocalDate) -> Unit,
-    onLoadOlderHistory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var section by rememberSaveable { mutableStateOf(DashboardSection.DAY) }
@@ -189,8 +181,6 @@ private fun DashboardScreen(
                 events = frictionHistory,
                 configuration = configuration,
                 knownAppLabels = knownAppLabels,
-                historyDays = historyDays,
-                onLoadOlder = onLoadOlderHistory,
             )
         }
     }
@@ -288,8 +278,6 @@ private fun LazyListScope.frictionContent(
     events: List<FrictionEventEntity>,
     configuration: ConfigurationSnapshot,
     knownAppLabels: Map<String, String>,
-    historyDays: Int,
-    onLoadOlder: () -> Unit,
 ) {
     item {
         Text(
@@ -299,24 +287,16 @@ private fun LazyListScope.frictionContent(
         )
         Spacer(Modifier.height(5.dp))
         Text(
-            text = "${events.size} Durchgänge in den letzten $historyDays Tagen · neueste zuerst",
+            text = "${events.size} Durchgänge · neueste zuerst",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
     if (events.isEmpty()) {
-        item { InfoCard("In diesem Zeitraum wurden keine Friction-Durchgänge bestätigt.") }
+        item { InfoCard("Noch keine Friction-Durchgänge bestätigt.") }
     } else {
         items(events, key = FrictionEventEntity::id) { event ->
             FrictionEventCard(event, configuration, knownAppLabels)
-        }
-    }
-    item {
-        OutlinedButton(
-            onClick = onLoadOlder,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("Weitere 90 Tage laden")
         }
     }
 }
