@@ -5,7 +5,6 @@
 .idea/
 *.iml
 build/
-app/build/
 local.properties
 
 # Portable, project-local Android toolchain

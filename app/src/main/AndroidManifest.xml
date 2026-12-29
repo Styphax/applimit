@@ -24,8 +24,6 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@drawable/ic_app_limit"
         android:label="@string/app_name"
-        android:roundIcon="@drawable/ic_app_limit"
-        android:supportsRtl="true"
         android:theme="@style/Theme.AppLimit">
 
         <activity
@@ -40,7 +38,6 @@
 
         <service
             android:name=".service.AppLimitAccessibilityService"
-            android:description="@string/accessibility_service_description"
             android:exported="true"
             android:label="@string/accessibility_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -64,7 +61,6 @@
 
         <receiver
             android:name=".service.BootCompletedReceiver"
-            android:enabled="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

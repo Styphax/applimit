@@ -35,11 +35,6 @@ set APP_HOME=%DIRNAME%
 @rem Resolve any "." and ".." in APP_HOME to make it shorter.
 for %%i in ("%APP_HOME%") do set APP_HOME=%%~fi
 
-@rem Prefer the portable project-local toolchain when no explicit environment is set.
-if not defined JAVA_HOME if exist "%APP_HOME%\.toolchain\jdk17\bin\java.exe" set JAVA_HOME=%APP_HOME%\.toolchain\jdk17
-if not defined GRADLE_USER_HOME set GRADLE_USER_HOME=%APP_HOME%\.gradle-user-home
-if not defined ANDROID_PREFS_ROOT set ANDROID_PREFS_ROOT=%APP_HOME%\.android-user-home
-
 @rem Add default JVM options here. You can also use JAVA_OPTS and GRADLE_OPTS to pass JVM options to this script.
 set DEFAULT_JVM_OPTS=-Dfile.encoding=UTF-8 "-Xmx64m" "-Xms64m"
 
