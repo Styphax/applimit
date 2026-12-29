@@ -23,9 +23,10 @@ object ForegroundReconciliationPolicy {
     /**
      * Candidates are ordered from the active top window downwards. Ignored overlays do not
      * prove that the tracked app left the foreground, so the first decisive window below them
-     * wins. Returns null if the current app stays in the foreground.
+     * wins. Returns null if nothing changes. A null [currentPackage] means that no app is in the
+     * foreground.
      */
-    fun resolve(currentPackage: String, candidates: List<Candidate>): Correction? {
+    fun resolve(currentPackage: String?, candidates: Iterable<Candidate>): Correction? {
         val decisive = candidates.firstOrNull { it.action != Action.IGNORE_OVERLAY } ?: return null
         val tracked = decisive.packageName.takeIf { decisive.action == Action.TRACK }
         if (tracked == currentPackage) return null

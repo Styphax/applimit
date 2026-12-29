@@ -70,6 +70,36 @@ class ForegroundReconciliationPolicyTest {
         assertEquals(OTHER_APP, correction?.packageName)
     }
 
+    @Test
+    fun missedAppStartIsFoundWhileNoAppIsInTheForeground() {
+        val correction = ForegroundReconciliationPolicy.resolve(
+            currentPackage = null,
+            candidates = listOf(candidate(KEYBOARD, Action.IGNORE_OVERLAY), candidate(TARGET, Action.TRACK)),
+        )
+
+        assertEquals(TARGET, correction?.packageName)
+    }
+
+    @Test
+    fun launcherWithoutForegroundAppNeedsNoCorrection() {
+        val correction = ForegroundReconciliationPolicy.resolve(
+            currentPackage = null,
+            candidates = listOf(candidate(LAUNCHER, Action.CLEAR_FOREGROUND)),
+        )
+
+        assertNull(correction)
+    }
+
+    @Test
+    fun windowsBelowTheDecisiveOneAreNotRead() {
+        val candidates = sequence {
+            yield(candidate(TARGET, Action.TRACK))
+            error("Read a window that was not needed")
+        }
+
+        assertNull(ForegroundReconciliationPolicy.resolve(TARGET, candidates.asIterable()))
+    }
+
     private fun candidate(
         packageName: String,
         action: Action,

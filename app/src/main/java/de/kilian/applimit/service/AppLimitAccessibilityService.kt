@@ -8,8 +8,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.PowerManager
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
 import de.kilian.applimit.data.config.ConfigRepository
 import de.kilian.applimit.data.config.ConfigurationSnapshot
 import de.kilian.applimit.data.config.LimitRuleType
@@ -74,11 +72,6 @@ class AppLimitAccessibilityService : AccessibilityService() {
         data class HealthProbe(val acknowledge: () -> Unit) : TrackingCommand
     }
 
-    private data class ObservedWindow(
-        val packageName: String?,
-        val className: String?,
-    )
-
     private data class ActiveBlock(
         val id: String,
         val packageName: String,
@@ -112,6 +105,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private lateinit var repository: UsageRepository
     private lateinit var configRepository: ConfigRepository
     private lateinit var packageClassifier: ForegroundPackageClassifier
+    private lateinit var windowReader: ForegroundWindowReader
     private lateinit var keyguardManager: KeyguardManager
     private lateinit var powerManager: PowerManager
     private lateinit var overlays: EnforcementOverlayController
@@ -158,6 +152,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
         repository = UsageRepository(this)
         configRepository = ConfigRepository(this)
         packageClassifier = ForegroundPackageClassifier(this)
+        windowReader = ForegroundWindowReader(this)
         keyguardManager = getSystemService(KeyguardManager::class.java)
         powerManager = getSystemService(PowerManager::class.java)
         overlays = EnforcementOverlayController(this, serviceScope)
@@ -693,7 +688,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
             .filter { it.inactiveSinceEpochMillis == null }
             .maxByOrNull { it.endedAtEpochMillis }
         val decision = listOfNotNull(
-            readWindow { rootInActiveWindow },
+            windowReader.activeWindow(),
             lastActiveSession?.let { ObservedWindow(it.packageName, className = null) },
         )
             .map { packageClassifier.classify(it.packageName, it.className) }
@@ -710,13 +705,15 @@ class AppLimitAccessibilityService : AccessibilityService() {
     /**
      * Corrects a stale engine foreground only when the interactive-window stack provides a
      * decisive user-app or launcher window. Transient overlays alone never clear the session.
+     * Without a foreground app, only the active window counts as a missed app start.
      */
     private fun reconcileForeground(deviceState: DeviceStateSnapshot): Reconciliation {
         val stateChange = engine.onDeviceStateChanged(deviceState)
         val currentPackage = engine.foregroundPackage
-        if (!deviceState.isAvailable || currentPackage == null) return Reconciliation(stateChange)
+        if (!deviceState.isAvailable) return Reconciliation(stateChange)
 
-        val candidates = readObservedWindows().map { observed ->
+        val windows = windowReader.applicationWindows(activeOnly = currentPackage == null)
+        val candidates = windows.map { observed ->
             val decision = packageClassifier.classify(observed.packageName, observed.className)
             ForegroundReconciliationPolicy.Candidate(
                 packageName = observed.packageName,
@@ -724,7 +721,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
                 reason = decision.reason,
             )
         }
-        val correction = ForegroundReconciliationPolicy.resolve(currentPackage, candidates)
+        val correction = ForegroundReconciliationPolicy.resolve(currentPackage, candidates.asIterable())
             ?: return Reconciliation(stateChange)
         val correctedChange = engine.onForegroundChanged(correction.packageName, deviceState)
         return Reconciliation(
@@ -735,31 +732,6 @@ class AppLimitAccessibilityService : AccessibilityService() {
             ),
             correction = correction,
         )
-    }
-
-    /** Reads only package/class metadata, ordered from the active top application window down. */
-    private fun readObservedWindows(): List<ObservedWindow> {
-        val interactiveWindows = try {
-            windows
-        } catch (_: RuntimeException) {
-            emptyList()
-        }
-        return interactiveWindows
-            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            .sortedWith(
-                compareByDescending<AccessibilityWindowInfo> { it.isActive }
-                    .thenByDescending { it.isFocused }
-                    .thenByDescending { it.layer },
-            )
-            .mapNotNull { window -> readWindow { window.root } } +
-            listOfNotNull(readWindow { rootInActiveWindow })
-    }
-
-    /** Another app can close its window while it is being read. */
-    private fun readWindow(readRoot: () -> AccessibilityNodeInfo?): ObservedWindow? = try {
-        readRoot()?.let { ObservedWindow(it.packageName?.toString(), it.className?.toString()) }
-    } catch (_: RuntimeException) {
-        null
     }
 
     private fun updateTicker() {
