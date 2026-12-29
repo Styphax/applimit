@@ -1,6 +1,7 @@
 [versions]
 agp = "8.11.2"
 kotlin = "2.2.21"
+ksp = "2.2.21-2.0.4"
 activityCompose = "1.11.0"
 composeBom = "2025.08.01"
 coreKtx = "1.17.0"
@@ -26,3 +27,4 @@ junit = { module = "junit:junit", version.ref = "junit" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
