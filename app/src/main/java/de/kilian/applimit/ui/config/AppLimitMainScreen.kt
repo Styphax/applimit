@@ -38,7 +38,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,10 +60,10 @@ import de.kilian.applimit.data.config.LimitRule
 import de.kilian.applimit.data.config.LimitRuleType
 import de.kilian.applimit.data.config.LimitTarget
 import de.kilian.applimit.data.config.MonitoredApp
-import de.kilian.applimit.data.config.MonitoredAppInput
 import de.kilian.applimit.data.config.PlanInput
 import de.kilian.applimit.data.config.UsagePlan
 import java.time.DayOfWeek
+import java.time.format.TextStyle
 import java.util.Locale
 import java.util.UUID
 
@@ -91,22 +90,18 @@ fun AppLimitMainScreen(
     onOpenOnboarding: () -> Unit,
     onOpenDetectionDebug: () -> Unit,
 ) {
-    var destinationName by rememberSaveable { mutableStateOf(MainDestination.DASHBOARD.name) }
-    val destination = MainDestination.entries.firstOrNull { it.name == destinationName }
-        ?: MainDestination.DASHBOARD
+    var destination by rememberSaveable { mutableStateOf(MainDestination.DASHBOARD) }
+    // Lives here so that unsaved plans survive a tab change; reset when the saved plans change.
+    var planDrafts by remember(state.plans) { mutableStateOf(state.plans.toEditablePlans()) }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         bottomBar = {
-            NavigationBar(
-                modifier = Modifier.semantics {
-                    contentDescription = "AppLimit Hauptnavigation"
-                },
-            ) {
+            NavigationBar {
                 MainDestination.entries.forEach { item ->
                     NavigationBarItem(
                         selected = item == destination,
-                        onClick = { destinationName = item.name },
+                        onClick = { destination = item },
                         icon = {
                             Text(
                                 text = item.shortLabel,
@@ -121,9 +116,6 @@ fun AppLimitMainScreen(
                                 softWrap = false,
                             )
                         },
-                        modifier = Modifier.semantics {
-                            contentDescription = "Navigation ${item.label}"
-                        },
                     )
                 }
             }
@@ -137,28 +129,31 @@ fun AppLimitMainScreen(
                 launcherApps = launcherApps,
                 loading = launcherAppsLoading,
                 error = launcherAppsError,
-                onReplaceApps = actions.replaceMonitoredApps,
+                onStartMonitoring = actions.startMonitoring,
+                onStopMonitoring = actions.stopMonitoring,
                 modifier = Modifier.padding(innerPadding),
             )
 
             MainDestination.GROUPS -> GroupsScreen(
                 state = state,
                 actions = actions,
-                onOpenApps = { destinationName = MainDestination.APPS.name },
+                onOpenApps = { destination = MainDestination.APPS },
                 modifier = Modifier.padding(innerPadding),
             )
 
             MainDestination.PLANS -> PlansScreen(
-                plans = state.plans,
+                state = state,
+                drafts = planDrafts,
+                onDraftsChange = { planDrafts = it },
                 onReplacePlans = actions.replacePlans,
                 modifier = Modifier.padding(innerPadding),
             )
 
             MainDestination.LIMITS -> LimitsScreen(
                 state = state,
-                onSaveLimits = actions.saveTargetLimits,
-                onOpenPlans = { destinationName = MainDestination.PLANS.name },
-                onOpenApps = { destinationName = MainDestination.APPS.name },
+                onSaveLimits = actions.replaceLimitRules,
+                onOpenPlans = { destination = MainDestination.PLANS },
+                onOpenApps = { destination = MainDestination.APPS },
                 modifier = Modifier.padding(innerPadding),
             )
 
@@ -177,44 +172,26 @@ private fun AppSelectionScreen(
     launcherApps: List<LauncherAppUi>,
     loading: Boolean,
     error: String?,
-    onReplaceApps: (List<MonitoredAppInput>) -> Unit,
+    onStartMonitoring: (packageName: String, label: String) -> Unit,
+    onStopMonitoring: (packageName: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    var appToRemove by remember { mutableStateOf<MonitoredApp?>(null) }
     val monitoredByPackage = state.apps.associateBy(MonitoredApp::packageName)
+    val installedPackages = remember(launcherApps) {
+        launcherApps.mapTo(mutableSetOf(), LauncherAppUi::packageName)
+    }
     val allApps = remember(launcherApps, state.apps) {
-        val installedPackages = launcherApps.mapTo(mutableSetOf(), LauncherAppUi::packageName)
-        buildList {
-            addAll(launcherApps)
-            state.apps
-                .filterNot { it.packageName in installedPackages }
-                .forEach { app ->
-                    add(
-                        LauncherAppUi(
-                            packageName = app.packageName,
-                            label = app.label,
-                            icon = null,
-                        ),
-                    )
-                }
-        }
+        launcherApps + state.apps
+            .filterNot { it.packageName in installedPackages }
+            .map { LauncherAppUi(it.packageName, it.label, icon = null) }
     }
-    val persistedSelection = state.apps.mapTo(mutableSetOf(), MonitoredApp::packageName)
-    var localSelection by remember { mutableStateOf(persistedSelection.toSet()) }
-
-    LaunchedEffect(persistedSelection) {
-        localSelection = persistedSelection.toSet()
-    }
-
     val normalizedQuery = query.trim()
     val filteredApps = remember(allApps, normalizedQuery) {
-        if (normalizedQuery.isBlank()) {
-            allApps
-        } else {
-            allApps.filter { app ->
-                app.label.contains(normalizedQuery, ignoreCase = true) ||
-                    app.packageName.contains(normalizedQuery, ignoreCase = true)
-            }
+        allApps.filter { app ->
+            app.label.contains(normalizedQuery, ignoreCase = true) ||
+                app.packageName.contains(normalizedQuery, ignoreCase = true)
         }
     }
 
@@ -239,7 +216,7 @@ private fun AppSelectionScreen(
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "${localSelection.size} ausgewählt · ${allApps.size} Launcher-Apps",
+                text = "${state.apps.size} ausgewählt · ${allApps.size} Launcher-Apps",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -261,33 +238,34 @@ private fun AppSelectionScreen(
                 items = filteredApps,
                 key = LauncherAppUi::packageName,
             ) { app ->
-                val selected = app.packageName in localSelection
+                val monitoredApp = monitoredByPackage[app.packageName]
                 AppSelectionCard(
                     app = app,
-                    selected = selected,
-                    noLongerInstalled = app.packageName !in launcherApps.map(LauncherAppUi::packageName),
-                    onSelectedChange = { checked ->
-                        val nextSelection = if (checked) {
-                            localSelection + app.packageName
-                        } else {
-                            localSelection - app.packageName
+                    selected = monitoredApp != null,
+                    noLongerInstalled = app.packageName !in installedPackages,
+                    onSelectedChange = {
+                        val target = LimitTarget.App(app.packageName)
+                        when {
+                            monitoredApp == null -> onStartMonitoring(app.packageName, app.label)
+                            monitoredApp.groupId != null ||
+                                state.limitRules.any { it.target == target } ->
+                                appToRemove = monitoredApp
+                            else -> onStopMonitoring(app.packageName)
                         }
-                        localSelection = nextSelection
-                        onReplaceApps(
-                            allApps
-                                .filter { it.packageName in nextSelection }
-                                .map { selectedApp ->
-                                    MonitoredAppInput(
-                                        packageName = selectedApp.packageName,
-                                        label = monitoredByPackage[selectedApp.packageName]?.label
-                                            ?: selectedApp.label,
-                                    )
-                                },
-                        )
                     },
                 )
             }
         }
+    }
+
+    appToRemove?.let { app ->
+        ConfirmDialog(
+            title = "${app.label} nicht mehr überwachen?",
+            text = "Limits und Gruppenzuordnung dieser App werden entfernt. Die bisherige Statistik bleibt erhalten.",
+            confirmLabel = "Entfernen",
+            onDismiss = { appToRemove = null },
+            onConfirm = { onStopMonitoring(app.packageName) },
+        )
     }
 }
 
@@ -353,7 +331,7 @@ private fun AppIcon(app: LauncherAppUi) {
         Box(
             modifier = Modifier
                 .size(46.dp)
-                .semantics { contentDescription = "Kein App-Symbol für ${app.label}" },
+                .clearAndSetSemantics { },
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -370,9 +348,7 @@ private fun AppIcon(app: LauncherAppUi) {
                 }
             },
             update = { imageView -> imageView.setImageDrawable(app.icon) },
-            modifier = Modifier
-                .size(46.dp)
-                .semantics { contentDescription = "App-Symbol für ${app.label}" },
+            modifier = Modifier.size(46.dp),
         )
     }
 }
@@ -407,7 +383,6 @@ private fun GroupsScreen(
             }
         }
 
-
         if (state.apps.isEmpty()) {
             item {
                 ActionInfoCard(
@@ -418,25 +393,24 @@ private fun GroupsScreen(
             }
         } else if (state.groups.isEmpty()) {
             item { InfoCard("Noch keine Gruppe angelegt.") }
-        } else {
-            items(
-                items = state.groups,
-                key = AppGroup::id,
-            ) { group ->
-                GroupCard(
-                    group = group,
-                    groups = state.groups,
-                    apps = state.apps,
-                    onRename = { renameGroup = group },
-                    onDelete = { deleteGroup = group },
-                    onAssignmentChange = actions.assignAppToGroup,
-                )
-            }
+        }
+        items(
+            items = state.groups,
+            key = AppGroup::id,
+        ) { group ->
+            GroupCard(
+                group = group,
+                groups = state.groups,
+                apps = state.apps,
+                onRename = { renameGroup = group },
+                onDelete = { deleteGroup = group },
+                onAssignmentChange = actions.assignAppToGroup,
+            )
         }
 
-        if (state.apps.any { it.groupId == null }) {
+        val count = state.apps.count { it.groupId == null }
+        if (count > 0) {
             item {
-                val count = state.apps.count { it.groupId == null }
                 Text(
                     text = "$count ${if (count == 1) "App ist" else "Apps sind"} keiner Gruppe zugeordnet.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -451,6 +425,7 @@ private fun GroupsScreen(
             title = "Neue Gruppe",
             initialValue = "",
             confirmLabel = "Anlegen",
+            takenNames = state.groups.map(AppGroup::name),
             onDismiss = { createDialogOpen = false },
             onConfirm = { name ->
                 actions.createGroup(name)
@@ -464,6 +439,7 @@ private fun GroupsScreen(
             title = "Gruppe umbenennen",
             initialValue = group.name,
             confirmLabel = "Speichern",
+            takenNames = state.groups.map(AppGroup::name) - group.name,
             onDismiss = { renameGroup = null },
             onConfirm = { name ->
                 actions.renameGroup(group.id, name)
@@ -473,25 +449,12 @@ private fun GroupsScreen(
     }
 
     deleteGroup?.let { group ->
-        AlertDialog(
-            onDismissRequest = { deleteGroup = null },
-            title = { Text("„${group.name}“ löschen?") },
-            text = {
-                Text("Die Apps bleiben überwacht, werden aber aus der Gruppe gelöst. Limits dieser Gruppe werden entfernt.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        actions.deleteGroup(group.id)
-                        deleteGroup = null
-                    },
-                ) {
-                    Text("Löschen")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteGroup = null }) { Text("Abbrechen") }
-            },
+        ConfirmDialog(
+            title = "„${group.name}“ löschen?",
+            text = "Die Apps bleiben überwacht, werden aber aus der Gruppe gelöst. Limits dieser Gruppe werden entfernt.",
+            confirmLabel = "Löschen",
+            onDismiss = { deleteGroup = null },
+            onConfirm = { actions.deleteGroup(group.id) },
         )
     }
 }
@@ -579,33 +542,27 @@ private data class EditablePlan(
 
 @Composable
 private fun PlansScreen(
-    plans: List<UsagePlan>,
+    state: ConfigurationSnapshot,
+    drafts: List<EditablePlan>,
+    onDraftsChange: (List<EditablePlan>) -> Unit,
     onReplacePlans: (List<PlanInput>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val persistedFingerprint = plans.joinToString("|") { plan ->
-        "${plan.id}:${plan.name}:${plan.weekdays.sortedBy(DayOfWeek::getValue)}"
-    }
-    var drafts by remember { mutableStateOf(plans.toEditablePlans()) }
     var nameDialogPlan by remember { mutableStateOf<EditablePlan?>(null) }
     var creatingPlan by rememberSaveable { mutableStateOf(false) }
+    var confirmingDeletion by remember { mutableStateOf(false) }
 
-    LaunchedEffect(persistedFingerprint) {
-        drafts = plans.toEditablePlans()
+    val missingDays = DayOfWeek.entries.filter { day -> drafts.none { day in it.weekdays } }
+    val namesUnique = drafts.distinctBy { it.name.lowercase(Locale.ROOT) }.size == drafts.size
+    val complete = missingDays.isEmpty() && namesUnique
+    val hasChanges = drafts != state.plans.toEditablePlans()
+    val deletedPlansWithLimits = state.plans.filter { plan ->
+        drafts.none { it.id == plan.id } && state.limitRules.any { it.planId == plan.id }
     }
 
-    val dayOwners = DayOfWeek.entries.associateWith { day ->
-        drafts.filter { day in it.weekdays }
+    fun save() {
+        onReplacePlans(drafts.map { PlanInput(it.id, it.name, it.weekdays) })
     }
-    val missingDays = dayOwners.filterValues(List<EditablePlan>::isEmpty).keys
-    val duplicateDays = dayOwners.filterValues { it.size > 1 }.keys
-    val namesValid = drafts.all { it.name.isNotBlank() } &&
-        drafts.map { it.name.trim().lowercase(Locale.GERMANY) }.distinct().size == drafts.size
-    val complete = drafts.isNotEmpty() && missingDays.isEmpty() && duplicateDays.isEmpty() && namesValid
-    val draftFingerprint = drafts.joinToString("|") { plan ->
-        "${plan.id}:${plan.name}:${plan.weekdays.sortedBy(DayOfWeek::getValue)}"
-    }
-    val hasChanges = draftFingerprint != persistedFingerprint
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -621,18 +578,10 @@ private fun PlansScreen(
             if (drafts.isEmpty()) {
                 OutlinedButton(
                     onClick = {
-                        drafts = listOf(
-                            EditablePlan(
-                                localKey = UUID.randomUUID().toString(),
-                                id = null,
-                                name = "Mo–Fr",
-                                weekdays = DayOfWeek.entries.filter { it.value <= 5 }.toSet(),
-                            ),
-                            EditablePlan(
-                                localKey = UUID.randomUUID().toString(),
-                                id = null,
-                                name = "Sa–So",
-                                weekdays = setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY),
+                        onDraftsChange(
+                            listOf(
+                                newPlan("Mo–Fr", WORKDAYS),
+                                newPlan("Sa–So", WEEKEND),
                             ),
                         )
                     },
@@ -650,12 +599,10 @@ private fun PlansScreen(
             }
         }
 
-
         item {
             PartitionStatusCard(
                 missingDays = missingDays,
-                duplicateDays = duplicateDays,
-                namesValid = namesValid,
+                namesUnique = namesUnique,
             )
         }
 
@@ -666,28 +613,18 @@ private fun PlansScreen(
             PlanCard(
                 plan = plan,
                 onRename = { nameDialogPlan = plan },
-                onDelete = { drafts = drafts.filterNot { it.localKey == plan.localKey } },
-                onDayToggle = { day ->
-                    drafts = drafts.map { candidate ->
-                        when {
-                            candidate.localKey == plan.localKey && day in candidate.weekdays -> {
-                                candidate.copy(weekdays = candidate.weekdays - day)
-                            }
-                            candidate.localKey == plan.localKey -> {
-                                candidate.copy(weekdays = candidate.weekdays + day)
-                            }
-                            else -> candidate.copy(weekdays = candidate.weekdays - day)
-                        }
-                    }
+                onDelete = { onDraftsChange(drafts - plan) },
+                onRemoveDay = { day ->
+                    onDraftsChange(
+                        drafts.map { if (it == plan) it.copy(weekdays = it.weekdays - day) else it },
+                    )
                 },
-                onAssignWeekdays = { assignedDays ->
-                    drafts = drafts.map { candidate ->
-                        if (candidate.localKey == plan.localKey) {
-                            candidate.copy(weekdays = candidate.weekdays + assignedDays)
-                        } else {
-                            candidate.copy(weekdays = candidate.weekdays - assignedDays)
-                        }
-                    }
+                onAssignWeekdays = { days ->
+                    onDraftsChange(
+                        drafts.map {
+                            it.copy(weekdays = if (it == plan) it.weekdays + days else it.weekdays - days)
+                        },
+                    )
                 },
             )
         }
@@ -695,27 +632,19 @@ private fun PlansScreen(
         item {
             Button(
                 onClick = {
-                    onReplacePlans(
-                        drafts.map { plan ->
-                            PlanInput(
-                                id = plan.id,
-                                name = plan.name.trim(),
-                                weekdays = plan.weekdays,
-                            )
-                        },
-                    )
+                    if (deletedPlansWithLimits.isEmpty()) save() else confirmingDeletion = true
                 },
                 enabled = complete && hasChanges,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 50.dp),
             ) {
-                Text(if (hasChanges) "Pläne speichern" else "Pläne gespeichert")
+                Text(if (complete && !hasChanges) "Pläne gespeichert" else "Pläne speichern")
             }
             if (!complete) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Speichern ist erst möglich, wenn die Woche vollständig und ohne Überschneidung aufgeteilt ist.",
+                    text = "Speichern ist erst möglich, wenn jeder Wochentag vergeben und jeder Planname eindeutig ist.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -730,12 +659,7 @@ private fun PlansScreen(
             confirmLabel = "Hinzufügen",
             onDismiss = { creatingPlan = false },
             onConfirm = { name ->
-                drafts = drafts + EditablePlan(
-                    localKey = UUID.randomUUID().toString(),
-                    id = null,
-                    name = name,
-                    weekdays = emptySet(),
-                )
+                onDraftsChange(drafts + newPlan(name, emptySet()))
                 creatingPlan = false
             },
         )
@@ -748,23 +672,29 @@ private fun PlansScreen(
             confirmLabel = "Speichern",
             onDismiss = { nameDialogPlan = null },
             onConfirm = { name ->
-                drafts = drafts.map { candidate ->
-                    if (candidate.localKey == plan.localKey) candidate.copy(name = name)
-                    else candidate
-                }
+                onDraftsChange(drafts.map { if (it == plan) it.copy(name = name) else it })
                 nameDialogPlan = null
             },
+        )
+    }
+
+    if (confirmingDeletion) {
+        ConfirmDialog(
+            title = "Limits mitlöschen?",
+            text = "Mit diesen Plänen werden auch ihre Limits gelöscht: ${deletedPlansWithLimits.joinToString { it.name }}.",
+            confirmLabel = "Löschen und speichern",
+            onDismiss = { confirmingDeletion = false },
+            onConfirm = ::save,
         )
     }
 }
 
 @Composable
 private fun PartitionStatusCard(
-    missingDays: Set<DayOfWeek>,
-    duplicateDays: Set<DayOfWeek>,
-    namesValid: Boolean,
+    missingDays: List<DayOfWeek>,
+    namesUnique: Boolean,
 ) {
-    val complete = missingDays.isEmpty() && duplicateDays.isEmpty() && namesValid
+    val complete = missingDays.isEmpty() && namesUnique
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (complete) {
@@ -785,16 +715,10 @@ private fun PartitionStatusCard(
                 fontWeight = FontWeight.SemiBold,
             )
             if (missingDays.isNotEmpty()) {
-                Text("Fehlend: ${missingDays.sortedBy(DayOfWeek::getValue).joinToString { it.shortGerman() }}")
+                Text("Fehlend: ${missingDays.joinToString { it.shortGerman() }}")
             }
-            if (duplicateDays.isNotEmpty()) {
-                Text("Mehrfach vergeben: ${duplicateDays.sortedBy(DayOfWeek::getValue).joinToString { it.shortGerman() }}")
-            }
-            if (!namesValid) {
-                Text("Plannamen müssen ausgefüllt und eindeutig sein.")
-            }
-            if (complete) {
-                Text("Alle sieben Tage sind genau einmal vergeben.")
+            if (!namesUnique) {
+                Text("Plannamen müssen eindeutig sein.")
             }
         }
     }
@@ -805,7 +729,7 @@ private fun PlanCard(
     plan: EditablePlan,
     onRename: () -> Unit,
     onDelete: () -> Unit,
-    onDayToggle: (DayOfWeek) -> Unit,
+    onRemoveDay: (DayOfWeek) -> Unit,
     onAssignWeekdays: (Set<DayOfWeek>) -> Unit,
 ) {
     Card(
@@ -833,9 +757,10 @@ private fun PlanCard(
             }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(DayOfWeek.entries, key = DayOfWeek::name) { day ->
+                    val selected = day in plan.weekdays
                     FilterChip(
-                        selected = day in plan.weekdays,
-                        onClick = { onDayToggle(day) },
+                        selected = selected,
+                        onClick = { if (selected) onRemoveDay(day) else onAssignWeekdays(setOf(day)) },
                         label = { Text(day.shortGerman()) },
                         modifier = Modifier.semantics {
                             contentDescription = "${day.longGerman()} dem Plan ${plan.name} zuordnen"
@@ -844,20 +769,8 @@ private fun PlanCard(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    onClick = {
-                        onAssignWeekdays(DayOfWeek.entries.filter { it.value <= 5 }.toSet())
-                    },
-                ) {
-                    Text("Mo–Fr zuordnen")
-                }
-                TextButton(
-                    onClick = {
-                        onAssignWeekdays(setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY))
-                    },
-                ) {
-                    Text("Sa–So zuordnen")
-                }
+                TextButton(onClick = { onAssignWeekdays(WORKDAYS) }) { Text("Mo–Fr zuordnen") }
+                TextButton(onClick = { onAssignWeekdays(WEEKEND) }) { Text("Sa–So zuordnen") }
             }
         }
     }
@@ -866,7 +779,7 @@ private fun PlanCard(
 @Composable
 private fun LimitsScreen(
     state: ConfigurationSnapshot,
-    onSaveLimits: (Long, LimitTarget, TargetLimitsInputUi) -> Unit,
+    onSaveLimits: (Long, LimitTarget, List<LimitRule>) -> Unit,
     onOpenPlans: () -> Unit,
     onOpenApps: () -> Unit,
     modifier: Modifier = Modifier,
@@ -874,16 +787,9 @@ private fun LimitsScreen(
     var selectedPlanId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingTarget by remember { mutableStateOf<LimitTarget?>(null) }
 
-    LaunchedEffect(state.plans) {
-        if (state.plans.none { it.id == selectedPlanId }) {
-            selectedPlanId = state.plans.firstOrNull()?.id
-        }
-    }
-
-    val targets = buildList {
-        state.groups.forEach { add(LimitTarget.Group(it.id)) }
-        state.apps.forEach { add(LimitTarget.App(it.packageName)) }
-    }
+    val planId = (state.plans.firstOrNull { it.id == selectedPlanId } ?: state.plans.firstOrNull())?.id
+    val targets = state.groups.map { LimitTarget.Group(it.id) } +
+        state.apps.map { LimitTarget.App(it.packageName) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -893,13 +799,12 @@ private fun LimitsScreen(
         item {
             ScreenHeader(
                 title = "Limits",
-                subtitle = "Konfiguriere Öffnungen, Minuten und eine optionale erlaubte Nutzungszeit pro Plan. AppLimit setzt die Regeln des aktiven Plans direkt durch.",
+                subtitle = "Konfiguriere Öffnungen, Minuten und eine optionale erlaubte Nutzungszeit pro Plan. Es gilt jeweils der Plan des heutigen Wochentags.",
             )
         }
 
-
         when {
-            state.plans.isEmpty() -> item {
+            planId == null -> item {
                 ActionInfoCard(
                     message = "Lege zuerst eine vollständige Wochentagsaufteilung an.",
                     actionLabel = "Zu den Plänen",
@@ -924,7 +829,7 @@ private fun LimitsScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(state.plans, key = UsagePlan::id) { plan ->
                             FilterChip(
-                                selected = plan.id == selectedPlanId,
+                                selected = plan.id == planId,
                                 onClick = { selectedPlanId = plan.id },
                                 label = { Text(plan.name) },
                             )
@@ -932,37 +837,31 @@ private fun LimitsScreen(
                     }
                 }
 
-                val planId = selectedPlanId
-                if (planId != null) {
-                    items(
-                        items = targets,
-                        key = LimitTarget::stableKey,
-                    ) { target ->
-                        val rules = state.limitRules.filter { rule ->
-                            rule.planId == planId && rule.target == target
-                        }
-                        LimitTargetCard(
-                            target = target,
-                            state = state,
-                            rules = rules,
-                            onEdit = { editingTarget = target },
-                        )
-                    }
+                items(
+                    items = targets,
+                    key = LimitTarget::storageKey,
+                ) { target ->
+                    LimitTargetCard(
+                        target = target,
+                        label = state.targetLabel(target),
+                        rules = state.limitRules.filter { it.planId == planId && it.target == target },
+                        onEdit = { editingTarget = target },
+                    )
                 }
             }
         }
     }
 
-    val planId = selectedPlanId
     val target = editingTarget
     if (planId != null && target != null) {
-        val rules = state.limitRules.filter { it.planId == planId && it.target == target }
         LimitEditorDialog(
+            planId = planId,
+            target = target,
             targetLabel = state.targetLabel(target),
-            rules = rules,
+            rules = state.limitRules.filter { it.planId == planId && it.target == target },
             onDismiss = { editingTarget = null },
-            onSave = { limits ->
-                onSaveLimits(planId, target, limits)
+            onSave = { rules ->
+                onSaveLimits(planId, target, rules)
                 editingTarget = null
             },
         )
@@ -972,7 +871,7 @@ private fun LimitsScreen(
 @Composable
 private fun LimitTargetCard(
     target: LimitTarget,
-    state: ConfigurationSnapshot,
+    label: String,
     rules: List<LimitRule>,
     onEdit: () -> Unit,
 ) {
@@ -991,7 +890,7 @@ private fun LimitTargetCard(
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Text(
-                text = state.targetLabel(target),
+                text = label,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -1028,10 +927,12 @@ private fun LimitTargetCard(
 
 @Composable
 private fun LimitEditorDialog(
+    planId: Long,
+    target: LimitTarget,
     targetLabel: String,
     rules: List<LimitRule>,
     onDismiss: () -> Unit,
-    onSave: (TargetLimitsInputUi) -> Unit,
+    onSave: (List<LimitRule>) -> Unit,
 ) {
     val openingRule = rules.firstOrNull { it.type == LimitRuleType.OPENINGS }
     val minuteRule = rules.firstOrNull { it.type == LimitRuleType.MINUTES }
@@ -1159,16 +1060,11 @@ private fun LimitEditorDialog(
             TextButton(
                 onClick = {
                     onSave(
-                        TargetLimitsInputUi(
-                            openingsPerDay = openings,
-                            minutesPerDay = minutes,
-                            allowedTimeWindow = if (windowEnabled) {
-                                AllowedTimeWindowUi(
-                                    startMinute = requireNotNull(startMinute),
-                                    endMinute = requireNotNull(endMinute),
-                                )
-                            } else {
-                                null
+                        listOfNotNull(
+                            openings?.let { LimitRule(planId, target, LimitRuleType.OPENINGS, it) },
+                            minutes?.let { LimitRule(planId, target, LimitRuleType.MINUTES, it) },
+                            startMinute?.takeIf { windowEnabled }?.let {
+                                LimitRule(planId, target, LimitRuleType.TIME_WINDOW, it, endMinute)
                             },
                         ),
                     )
@@ -1198,7 +1094,7 @@ private fun MoreScreen(
         item {
             ScreenHeader(
                 title = "Mehr",
-                subtitle = "Berechtigungsstatus und Diagnose bleiben jederzeit erreichbar.",
+                subtitle = "Berechtigungen prüfen und die Erkennung untersuchen.",
             )
         }
         item {
@@ -1210,7 +1106,7 @@ private fun MoreScreen(
         }
         item {
             ActionInfoCard(
-                message = "Sieh die unveränderten Erkennungsdaten, Sessions und Tageszähler live ein.",
+                message = "Sieh live, welche Fenster, Sessions und Tageszähler AppLimit erfasst.",
                 actionLabel = "Detection-Debug öffnen",
                 onAction = onOpenDetectionDebug,
             )
@@ -1219,7 +1115,7 @@ private fun MoreScreen(
 }
 
 @Composable
-private fun ScreenHeader(
+internal fun ScreenHeader(
     title: String,
     subtitle: String,
 ) {
@@ -1237,7 +1133,7 @@ private fun ScreenHeader(
 }
 
 @Composable
-private fun InfoCard(message: String) {
+internal fun InfoCard(message: String) {
     Card(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -1297,30 +1193,23 @@ private fun ActionInfoCard(
 }
 
 @Composable
-private fun NameDialog(
+private fun ConfirmDialog(
     title: String,
-    initialValue: String,
+    text: String,
     confirmLabel: String,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
+    onConfirm: () -> Unit,
 ) {
-    var value by remember(title, initialValue) { mutableStateOf(initialValue) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                label = { Text("Name") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
+        text = { Text(text) },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(value.trim()) },
-                enabled = value.isNotBlank(),
+                onClick = {
+                    onConfirm()
+                    onDismiss()
+                },
             ) {
                 Text(confirmLabel)
             }
@@ -1331,6 +1220,53 @@ private fun NameDialog(
     )
 }
 
+@Composable
+private fun NameDialog(
+    title: String,
+    initialValue: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+    takenNames: List<String> = emptyList(),
+) {
+    var value by rememberSaveable { mutableStateOf(initialValue) }
+    val nameTaken = value.trim() in takenNames
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                label = { Text("Name") },
+                singleLine = true,
+                isError = nameTaken,
+                supportingText = if (nameTaken) {
+                    { Text("Dieser Name ist schon vergeben.") }
+                } else null,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(value.trim()) },
+                enabled = value.isNotBlank() && !nameTaken,
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Abbrechen") }
+        },
+    )
+}
+
+private val WORKDAYS = DayOfWeek.entries.take(5).toSet()
+private val WEEKEND = DayOfWeek.entries.drop(5).toSet()
+
+private fun newPlan(name: String, weekdays: Set<DayOfWeek>) =
+    EditablePlan(localKey = UUID.randomUUID().toString(), id = null, name = name, weekdays = weekdays)
+
 private fun List<UsagePlan>.toEditablePlans(): List<EditablePlan> = map { plan ->
     EditablePlan(
         localKey = "persisted:${plan.id}",
@@ -1340,41 +1276,13 @@ private fun List<UsagePlan>.toEditablePlans(): List<EditablePlan> = map { plan -
     )
 }
 
-private fun ConfigurationSnapshot.targetLabel(target: LimitTarget): String = when (target) {
-    is LimitTarget.App -> apps
-        .firstOrNull { it.packageName == target.packageName }
-        ?.label
-        ?: target.packageName
-    is LimitTarget.Group -> groups
-        .firstOrNull { it.id == target.groupId }
-        ?.name
-        ?: "Gelöschte Gruppe"
-}
+private fun ConfigurationSnapshot.targetLabel(target: LimitTarget): String =
+    labelOf(target) ?: target.storageId
 
-private fun LimitTarget.stableKey(): String = when (this) {
-    is LimitTarget.App -> "app:$packageName"
-    is LimitTarget.Group -> "group:$groupId"
-}
+private fun DayOfWeek.shortGerman(): String =
+    getDisplayName(TextStyle.SHORT_STANDALONE, Locale.GERMANY)
 
-private fun DayOfWeek.shortGerman(): String = when (this) {
-    DayOfWeek.MONDAY -> "Mo"
-    DayOfWeek.TUESDAY -> "Di"
-    DayOfWeek.WEDNESDAY -> "Mi"
-    DayOfWeek.THURSDAY -> "Do"
-    DayOfWeek.FRIDAY -> "Fr"
-    DayOfWeek.SATURDAY -> "Sa"
-    DayOfWeek.SUNDAY -> "So"
-}
-
-private fun DayOfWeek.longGerman(): String = when (this) {
-    DayOfWeek.MONDAY -> "Montag"
-    DayOfWeek.TUESDAY -> "Dienstag"
-    DayOfWeek.WEDNESDAY -> "Mittwoch"
-    DayOfWeek.THURSDAY -> "Donnerstag"
-    DayOfWeek.FRIDAY -> "Freitag"
-    DayOfWeek.SATURDAY -> "Samstag"
-    DayOfWeek.SUNDAY -> "Sonntag"
-}
+private fun DayOfWeek.longGerman(): String = getDisplayName(TextStyle.FULL, Locale.GERMANY)
 
 private fun formatMinute(minute: Int): String {
     if (minute == 1_440) return "24:00"

@@ -15,14 +15,21 @@ class AccessibilityWatchdogWorker(
     workerParams: WorkerParameters,
 ) : Worker(appContext, workerParams) {
     override fun doWork(): Result {
-        val notifier = RobustnessNotifier(applicationContext).also { it.createChannels() }
+        val notifier = AppLimitNotifier(applicationContext).also { it.createChannels() }
         val accessibilityEnabled = AccessibilityStatus.isEnabled(applicationContext)
-        if (accessibilityEnabled && AccessibilityServiceHealthProbe.ping()) {
+        if (accessibilityEnabled && isServiceAlive()) {
             notifier.cancelWatchdogIssue()
         } else {
             notifier.notifyWatchdogIssue(accessibilityEnabled)
         }
         return Result.success()
+    }
+
+    /** WorkManager may have just started the process, so the service gets time to connect. */
+    private fun isServiceAlive(): Boolean {
+        if (AccessibilityServiceHealthProbe.ping()) return true
+        Thread.sleep(5_000L)
+        return AccessibilityServiceHealthProbe.ping()
     }
 }
 

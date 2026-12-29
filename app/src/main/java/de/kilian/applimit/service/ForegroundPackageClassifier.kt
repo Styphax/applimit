@@ -1,6 +1,5 @@
 package de.kilian.applimit.service
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,8 +28,8 @@ class ForegroundPackageClassifier(
     private val launcherPackages: Set<String> = readLauncherPackages()
     private val keyboardPackages: Set<String> = readKeyboardPackages()
 
-    fun classify(reportedPackage: String?, className: String? = null): Decision {
-        val packageName = reportedPackage?.trim().orEmpty()
+    fun classify(reportedPackage: String?, className: String?): Decision {
+        val packageName = reportedPackage.orEmpty()
         if (packageName.isEmpty()) {
             return Decision(Action.IGNORE_OVERLAY, null, "IGNORED_MISSING_PACKAGE")
         }
@@ -84,18 +83,12 @@ class ForegroundPackageClassifier(
 
     private fun readKeyboardPackages(): Set<String> {
         val inputMethodManager = appContext.getSystemService(InputMethodManager::class.java)
-        return inputMethodManager.enabledInputMethodList
-            .mapNotNull { inputMethod ->
-                ComponentName.unflattenFromString(inputMethod.id)?.packageName
-                    ?: inputMethod.packageName
-            }
-            .toSet()
+        return inputMethodManager.enabledInputMethodList.map { it.packageName }.toSet()
     }
 
     private companion object {
         val SYSTEM_OVERLAY_PACKAGES = setOf(
             "android",
-            "com.android.systemui",
             "com.android.permissioncontroller",
             "com.google.android.permissioncontroller",
             "com.samsung.android.permissioncontroller",

@@ -5,7 +5,6 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.hardware.input.InputManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
@@ -15,10 +14,10 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.Space
 import android.widget.TextView
+import de.kilian.applimit.domain.EnforcementEvaluator.GrantVariant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** Owns the two SYSTEM_ALERT_WINDOW surfaces used by enforcement. */
@@ -33,10 +32,6 @@ class EnforcementOverlayController(
     private var frictionCountdownJob: Job? = null
 
     fun showMinuteCountdown(seconds: Int, label: String): Boolean {
-        if (blockView != null || seconds !in 1..60) {
-            dismissMinuteCountdown()
-            return false
-        }
         countdownView?.let { existing ->
             existing.text = "$label · ${seconds}s"
             return true
@@ -53,9 +48,6 @@ class EnforcementOverlayController(
             background = roundedBackground(Color.rgb(0, 79, 70), dp(18).toFloat())
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val maximumObscuringOpacity = appContext
-            .getSystemService(InputManager::class.java)
-            .maximumObscuringOpacityForTouch
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -67,7 +59,8 @@ class EnforcementOverlayController(
         ).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             x = dp(8)
-            alpha = (maximumObscuringOpacity - 0.05f).coerceIn(0.35f, 0.75f)
+            // Above 0.8 Android blocks touches on the app below.
+            alpha = 0.75f
         }
         return addViewSafely(view, params).also { added ->
             if (added) countdownView = view
@@ -77,10 +70,8 @@ class EnforcementOverlayController(
     fun showFrictionBlock(
         title: String,
         reason: String,
-        smallConfirmationLabel: String,
-        largeConfirmationLabel: String,
-        onConfirmSmall: () -> Unit,
-        onConfirmLarge: () -> Unit,
+        confirmationLabel: (GrantVariant) -> String,
+        onConfirm: (GrantVariant) -> Unit,
         onAbort: () -> Unit,
     ): Boolean {
         dismissMinuteCountdown()
@@ -95,17 +86,16 @@ class EnforcementOverlayController(
             Typeface.NORMAL,
         )
         lateinit var allButtons: List<Button>
-        fun confirmButton(label: String, onConfirm: () -> Unit) = Button(appContext).apply {
-            text = label
-            isEnabled = false
-            setOnClickListener {
-                if (!isEnabled) return@setOnClickListener
-                allButtons.forEach { it.isEnabled = false }
-                onConfirm()
+        val confirmButtons = GrantVariant.entries.map { variant ->
+            Button(appContext).apply {
+                text = confirmationLabel(variant)
+                isEnabled = false
+                setOnClickListener {
+                    allButtons.forEach { it.isEnabled = false }
+                    onConfirm(variant)
+                }
             }
         }
-        val smallButton = confirmButton(smallConfirmationLabel, onConfirmSmall)
-        val largeButton = confirmButton(largeConfirmationLabel, onConfirmLarge)
         val abortButton = Button(appContext).apply {
             text = "Abbrechen und zum Home-Screen"
             setOnClickListener {
@@ -113,7 +103,7 @@ class EnforcementOverlayController(
                 onAbort()
             }
         }
-        allButtons = listOf(smallButton, largeButton, abortButton)
+        allButtons = confirmButtons + abortButton
         val root = blockRoot(
             title = title,
             reason = reason,
@@ -122,12 +112,7 @@ class EnforcementOverlayController(
                 countdown,
                 guidance,
                 spacer(20),
-                smallButton,
-                spacer(8),
-                largeButton,
-                spacer(8),
-                abortButton,
-            ),
+            ) + confirmButtons.flatMap { listOf(it, spacer(8)) } + abortButton,
         )
         val added = addViewSafely(root, fullScreenParams())
         if (!added) return false
@@ -135,13 +120,12 @@ class EnforcementOverlayController(
 
         val unlockAt = SystemClock.elapsedRealtime() + FRICTION_WAIT_MILLIS
         frictionCountdownJob = scope.launch {
-            while (isActive && blockView === root) {
+            while (true) {
                 val remainingMillis = unlockAt - SystemClock.elapsedRealtime()
                 if (remainingMillis <= 0L) {
                     countdown.text = "Bereit"
                     guidance.text = "Wähle eine Freigabe oder brich ab."
-                    smallButton.isEnabled = true
-                    largeButton.isEnabled = true
+                    confirmButtons.forEach { it.isEnabled = true }
                     break
                 }
                 countdown.text = ((remainingMillis + 999L) / 1_000L).toString()

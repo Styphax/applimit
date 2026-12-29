@@ -1,6 +1,6 @@
 package de.kilian.applimit.domain
 
-import de.kilian.applimit.data.config.LimitRuleInput
+import de.kilian.applimit.data.config.LimitRule
 import de.kilian.applimit.data.config.LimitRuleType
 import de.kilian.applimit.data.config.LimitTarget
 import de.kilian.applimit.data.config.PlanInput
@@ -61,7 +61,7 @@ class ConfigurationValidatorTest {
         }
     }
 
-    private fun rule(type: LimitRuleType, value: Int, endMinute: Int? = null) = LimitRuleInput(
+    private fun rule(type: LimitRuleType, value: Int, endMinute: Int? = null) = LimitRule(
         planId = 1L,
         target = LimitTarget.App("example.app"),
         type = type,

@@ -5,16 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
-import androidx.core.content.ContextCompat
 
 /** Sticky, low-importance foreground anchor for the accessibility enforcement process. */
 class ForegroundAnchorService : Service() {
     override fun onCreate() {
         super.onCreate()
-        val notifier = RobustnessNotifier(applicationContext)
+        val notifier = AppLimitNotifier(this)
         notifier.createChannels()
         startForeground(
-            RobustnessNotifier.ANCHOR_NOTIFICATION_ID,
+            AppLimitNotifier.ANCHOR_NOTIFICATION_ID,
             notifier.anchorNotification(),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
@@ -26,10 +25,11 @@ class ForegroundAnchorService : Service() {
 
     companion object {
         fun start(context: Context) {
-            ContextCompat.startForegroundService(
-                context.applicationContext,
-                Intent(context.applicationContext, ForegroundAnchorService::class.java),
-            )
+            context.startForegroundService(Intent(context, ForegroundAnchorService::class.java))
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, ForegroundAnchorService::class.java))
         }
     }
 }

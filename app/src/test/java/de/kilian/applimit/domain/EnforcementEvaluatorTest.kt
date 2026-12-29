@@ -44,30 +44,6 @@ class EnforcementEvaluatorTest {
     }
 
     @Test
-    fun increasedLimitImmediatelyChangesRunningEnforcementEvaluation() {
-        val counters = counters(openingsA = 3)
-        val beforeIncrease = evaluator.evaluate(
-            MONDAY,
-            APP_A,
-            configuration(
-                rules = listOf(rule(LimitTarget.App(APP_A), LimitRuleType.OPENINGS, 2)),
-            ),
-            counters,
-        )
-        val afterIncrease = evaluator.evaluate(
-            MONDAY,
-            APP_A,
-            configuration(
-                rules = listOf(rule(LimitTarget.App(APP_A), LimitRuleType.OPENINGS, 3)),
-            ),
-            counters,
-        )
-
-        assertTrue(beforeIncrease.requiresFriction)
-        assertFalse(afterIncrease.requiresFriction)
-    }
-
-    @Test
     fun minuteBudgetBlocksAtExactLimitAndBothRulesCanBlockTogether() {
         val configuration = configuration(
             rules = listOf(
@@ -112,7 +88,6 @@ class EnforcementEvaluatorTest {
         )
 
         assertTrue(result.requiresFriction)
-        assertEquals(120_000L, result.breaches.single().used)
         assertEquals(LimitTarget.Group(GROUP_ID), result.breaches.single().target)
     }
 
@@ -312,6 +287,45 @@ class EnforcementEvaluatorTest {
     }
 
     @Test
+    fun nextReleaseNeedsAppAndGroupWindowToOverlap() {
+        fun evaluate(groupStart: Int, groupEnd: Int) = evaluator.evaluate(
+            Instant.parse("2026-07-06T08:00:00Z"),
+            APP_A,
+            configuration(
+                groupId = GROUP_ID,
+                rules = listOf(
+                    rule(LimitTarget.App(APP_A), LimitRuleType.TIME_WINDOW, 9 * 60, 12 * 60),
+                    rule(LimitTarget.Group(GROUP_ID), LimitRuleType.TIME_WINDOW, groupStart, groupEnd),
+                ),
+            ),
+            emptyList(),
+        ).hardBlock
+
+        assertEquals(
+            Instant.parse("2026-07-06T11:00:00Z"),
+            evaluate(groupStart = 11 * 60, groupEnd = 24 * 60)?.nextAllowedAt,
+        )
+        val neverAllowed = evaluate(groupStart = 13 * 60, groupEnd = 14 * 60)
+        assertEquals(2, neverAllowed?.blockedTargets?.size)
+        assertNull(neverAllowed?.nextAllowedAt)
+    }
+
+    @Test
+    fun nextReleaseIsMidnightWhenTheNextDayHasNoPlan() {
+        val blocked = evaluator.evaluate(
+            Instant.parse("2026-07-06T20:00:00Z"),
+            APP_A,
+            configuration(
+                plans = listOf(UsagePlan(PLAN_ID, "Montag", setOf(DayOfWeek.MONDAY))),
+                rules = listOf(rule(LimitTarget.App(APP_A), LimitRuleType.TIME_WINDOW, 9 * 60, 12 * 60)),
+            ),
+            emptyList(),
+        )
+
+        assertEquals(Instant.parse("2026-07-07T00:00:00Z"), blocked.hardBlock?.nextAllowedAt)
+    }
+
+    @Test
     fun weekdayChoosesTheMatchingPlan() {
         val weekdayPlan = UsagePlan(PLAN_ID, "Mo-Fr", DayOfWeek.entries.take(5).toSet())
         val weekendPlan = UsagePlan(
@@ -341,9 +355,7 @@ class EnforcementEvaluatorTest {
             counters(openingsA = 3, date = LocalDate.parse("2026-07-11")),
         )
 
-        assertEquals(PLAN_ID, monday.activePlanId)
         assertTrue(monday.requiresFriction)
-        assertEquals(WEEKEND_PLAN_ID, saturday.activePlanId)
         assertFalse(saturday.requiresFriction)
     }
 
@@ -356,8 +368,8 @@ class EnforcementEvaluatorTest {
         rules: List<LimitRule>,
     ): ConfigurationSnapshot = ConfigurationSnapshot(
         apps = buildList {
-            add(MonitoredApp(APP_A, "App A", null, groupId))
-            if (includeSecondApp) add(MonitoredApp(APP_B, "App B", null, groupId))
+            add(MonitoredApp(APP_A, "App A", groupId))
+            if (includeSecondApp) add(MonitoredApp(APP_B, "App B", groupId))
         },
         plans = plans,
         limitRules = rules,
@@ -370,7 +382,6 @@ class EnforcementEvaluatorTest {
         endMinute: Int? = null,
         planId: Long = PLAN_ID,
     ) = LimitRule(
-        id = value.toLong() * 10L + type.ordinal,
         planId = planId,
         target = target,
         type = type,

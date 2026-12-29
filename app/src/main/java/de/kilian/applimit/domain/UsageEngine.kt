@@ -9,21 +9,15 @@ import java.util.UUID
 /**
  * Android-independent state machine for foreground usage.
  *
- * A logical session remains resumable for [debounceMillis] after the app leaves
+ * A logical session remains resumable for [DEBOUNCE_MILLIS] after the app leaves
  * the foreground or the screen turns off. Time in that grace period is never
  * counted. A re-entry after strictly more than the debounce interval starts a
  * new session and opening.
  */
 class UsageEngine(
     private val clock: Clock,
-    zoneId: ZoneId = clock.zone,
-    private val debounceMillis: Long = DEFAULT_DEBOUNCE_MILLIS,
-    private val sessionIdFactory: () -> String = { UUID.randomUUID().toString() },
+    private var zoneId: ZoneId = clock.zone,
 ) {
-    init {
-        require(debounceMillis >= 0L) { "debounceMillis must not be negative" }
-    }
-
     data class SessionSnapshot(
         val id: String,
         val packageName: String,
@@ -39,17 +33,11 @@ class UsageEngine(
         val packageName: String,
         val openings: Int,
         val durationMillis: Long,
-        /** Extensions confirmed while this package triggered a friction screen. */
-        val grantedMinutes: Int = 0,
-        /** Extensions confirmed while this package triggered a friction screen. */
-        val grantedOpenings: Int = 0,
     )
 
     data class Snapshot(
         val sessions: List<SessionSnapshot>,
         val counters: List<DailyCounterSnapshot>,
-        val foregroundPackage: String?,
-        val screenOn: Boolean,
     )
 
     data class Change(
@@ -62,14 +50,12 @@ class UsageEngine(
         val packageName: String,
     )
 
-    private data class MutableCounter(
-        var openings: Int = 0,
-        var durationMillis: Long = 0L,
-        var grantedMinutes: Int = 0,
-        var grantedOpenings: Int = 0,
-    )
+    private class MutableCounter {
+        var openings = 0
+        var durationMillis = 0L
+    }
 
-    private data class MutableSession(
+    private class MutableSession(
         val id: String,
         val packageName: String,
         val startedAtEpochMillis: Long,
@@ -91,30 +77,16 @@ class UsageEngine(
 
     private val liveSessions = linkedMapOf<String, MutableSession>()
     private val counters = linkedMapOf<CounterKey, MutableCounter>()
-
-    private var foregroundPackage: String? = null
-    private var screenOn: Boolean = true
     private var lastProcessedEpochMillis: Long? = null
-    private var zoneId: ZoneId = zoneId
 
-    /** Restores persisted daily totals before the first event is processed. */
-    fun restoreCounters(restoredCounters: Collection<DailyCounterSnapshot>) {
-        check(lastProcessedEpochMillis == null && liveSessions.isEmpty()) {
-            "Counters can only be restored before usage processing starts"
-        }
-        restoredCounters.forEach { restored ->
-            counters[CounterKey(restored.date, restored.packageName)] = MutableCounter(
-                openings = restored.openings,
-                durationMillis = restored.durationMillis,
-                grantedMinutes = restored.grantedMinutes,
-                grantedOpenings = restored.grantedOpenings,
-            )
-        }
-    }
+    var foregroundPackage: String? = null
+        private set
+    var screenOn: Boolean = true
+        private set
 
     /**
-     * Merges the authoritative counters for a newly active local date. This is needed when
-     * a timezone change moves the device onto a date that already has persisted usage.
+     * Merges the stored counters on startup and when the local date changes. A timezone
+     * change can move the device onto a date that already has persisted usage.
      */
     fun synchronizeCounters(restoredCounters: Collection<DailyCounterSnapshot>) {
         restoredCounters.forEach { restored ->
@@ -124,9 +96,12 @@ class UsageEngine(
             )
             counter.openings = maxOf(counter.openings, restored.openings)
             counter.durationMillis = maxOf(counter.durationMillis, restored.durationMillis)
-            counter.grantedMinutes = maxOf(counter.grantedMinutes, restored.grantedMinutes)
-            counter.grantedOpenings = maxOf(counter.grantedOpenings, restored.grantedOpenings)
         }
+    }
+
+    /** Call only after [tick] and a flush, or time that is not yet counted would restart at zero. */
+    fun dropCountersBefore(date: LocalDate) {
+        counters.keys.removeAll { it.date < date }
     }
 
     /**
@@ -147,7 +122,6 @@ class UsageEngine(
                     startedAtEpochMillis = restored.startedAtEpochMillis,
                     endedAtEpochMillis = restored.endedAtEpochMillis,
                     durationMillis = restored.durationMillis,
-                    activeSinceEpochMillis = null,
                     inactiveSinceEpochMillis = restored.inactiveSinceEpochMillis
                         ?: restored.endedAtEpochMillis,
                 )
@@ -156,91 +130,51 @@ class UsageEngine(
 
     /**
      * Applies a resolved foreground window together with device state captured
-     * for that same event. When the device is unavailable, the window is
-     * treated as keyguard/lock-screen noise and the underlying app is retained.
+     * for that same event. Accessibility can report keyguard, wallet or biometric
+     * windows while the panel is on but the device is still locked. The underlying
+     * app is then kept as foreground until usage becomes possible again.
      */
     fun onForegroundChanged(
         packageName: String?,
         deviceState: DeviceStateSnapshot,
     ): Change {
-        val now = now()
+        if (!deviceState.isAvailable) return onDeviceStateChanged(deviceState)
+
+        val now = clock.millis()
         val finalized = advanceTo(now)
-        val screenAvailable = ScreenAvailabilityPolicy.isScreenAvailable(deviceState)
-
-        // Accessibility can report keyguard, wallet or biometric windows while
-        // the panel is on but the device is still locked. Keep the underlying
-        // app as foreground until usage becomes possible again.
-        if (!screenAvailable) {
-            if (screenOn) {
-                screenOn = false
-                foregroundPackage?.let { pauseSession(it, now) }
-            }
-            return Change(finalizedSessions = finalized)
-        }
-
-        val resumedFromUnavailableState = !screenOn
+        if (foregroundPackage != packageName) foregroundPackage?.let { pauseSession(it, now) }
         screenOn = true
-
-        if (foregroundPackage == packageName) {
-            val sessionStarted = if (resumedFromUnavailableState && packageName != null) {
-                activateSession(packageName, now)
-            } else {
-                false
-            }
-            return Change(
-                finalizedSessions = finalized,
-                sessionStarted = sessionStarted,
-            )
-        }
-
-        foregroundPackage?.let { pauseSession(it, now) }
         foregroundPackage = packageName
-
-        var sessionStarted = false
-        if (packageName != null) {
-            sessionStarted = activateSession(packageName, now)
-        }
-
         return Change(
             finalizedSessions = finalized,
-            sessionStarted = sessionStarted,
+            sessionStarted = packageName != null && activateSession(packageName, now),
         )
     }
 
     /** Reconciles an event that does not replace the resolved foreground app. */
     fun onDeviceStateChanged(deviceState: DeviceStateSnapshot): Change {
-        val now = now()
+        val now = clock.millis()
         val finalized = advanceTo(now)
-        val isScreenAvailable = ScreenAvailabilityPolicy.isScreenAvailable(deviceState)
-
-        if (screenOn == isScreenAvailable) {
-            return Change(finalizedSessions = finalized)
-        }
-
-        screenOn = isScreenAvailable
+        val packageName = foregroundPackage
         var sessionStarted = false
-        foregroundPackage?.let { packageName ->
-            if (isScreenAvailable) {
+        if (packageName != null && screenOn != deviceState.isAvailable) {
+            if (deviceState.isAvailable) {
                 sessionStarted = activateSession(packageName, now)
             } else {
                 pauseSession(packageName, now)
             }
         }
-
-        return Change(
-            finalizedSessions = finalized,
-            sessionStarted = sessionStarted,
-        )
+        screenOn = deviceState.isAvailable
+        return Change(finalizedSessions = finalized, sessionStarted = sessionStarted)
     }
 
-    fun tick(): Change = Change(finalizedSessions = advanceTo(now()))
+    fun tick(): Change = Change(finalizedSessions = advanceTo(clock.millis()))
 
     /** Advances in the old zone before adopting a new device timezone. */
     fun updateZone(newZoneId: ZoneId): Change {
-        if (newZoneId == zoneId) return Change()
-        val finalized = advanceTo(now())
+        val change = tick()
         zoneId = newZoneId
-        return Change(finalizedSessions = finalized)
+        return change
     }
 
     fun snapshot(): Snapshot = Snapshot(
@@ -251,70 +185,33 @@ class UsageEngine(
                 packageName = key.packageName,
                 openings = counter.openings,
                 durationMillis = counter.durationMillis,
-                grantedMinutes = counter.grantedMinutes,
-                grantedOpenings = counter.grantedOpenings,
             )
         },
-        foregroundPackage = foregroundPackage,
-        screenOn = screenOn,
     )
 
     fun requiresTicking(): Boolean = liveSessions.isNotEmpty()
-
-    /**
-     * Records the user-facing extension totals on the package counter. Rule-target-specific
-     * grant accounting lives in Room because one package can be constrained by both an app
-     * rule and a group rule.
-     */
-    fun recordGrantedExtensions(
-        packageName: String,
-        date: LocalDate,
-        grantedMinutes: Int,
-        grantedOpenings: Int,
-    ) {
-        require(packageName.isNotBlank()) { "packageName must not be blank" }
-        require(grantedMinutes >= 0) { "grantedMinutes must not be negative" }
-        require(grantedOpenings >= 0) { "grantedOpenings must not be negative" }
-        val counter = counters.getOrPut(CounterKey(date, packageName), ::MutableCounter)
-        counter.grantedMinutes += grantedMinutes
-        counter.grantedOpenings += grantedOpenings
-    }
 
     /**
      * Removes a just-created opening when enforcement immediately rejects the launch. This
      * keeps blocked attempts out of the user's allowance; a later confirmed friction grant
      * therefore makes exactly one real opening available.
      */
-    fun rejectJustStartedOpening(packageName: String) {
-        require(foregroundPackage == packageName) {
-            "Only the current foreground package can be rejected"
-        }
-        val session = liveSessions[packageName]
-            ?: error("No live session exists for $packageName")
-        require(session.durationMillis == 0L) {
-            "Only an opening without recorded foreground time can be rejected"
-        }
-
-        liveSessions.remove(packageName)
+    fun rejectJustStartedOpening() {
+        val session = liveSessions.remove(foregroundPackage) ?: return
         foregroundPackage = null
-        val key = CounterKey(dateAt(session.startedAtEpochMillis), packageName)
-        val counter = counters[key] ?: error("No daily counter exists for $packageName")
-        require(counter.openings > 0) { "Opening counter is already zero" }
-        counter.openings -= 1
+        counterAt(session.startedAtEpochMillis, session.packageName).openings -= 1
     }
 
     private fun activateSession(packageName: String, now: Long): Boolean {
         val existing = liveSessions[packageName]
-        val session = if (existing == null) {
-            incrementOpening(packageName, now)
-            MutableSession(
-                id = sessionIdFactory(),
-                packageName = packageName,
-                startedAtEpochMillis = now,
-                endedAtEpochMillis = now,
-            ).also { liveSessions[packageName] = it }
-        } else {
-            existing
+        val session = existing ?: MutableSession(
+            id = UUID.randomUUID().toString(),
+            packageName = packageName,
+            startedAtEpochMillis = now,
+            endedAtEpochMillis = now,
+        ).also {
+            liveSessions[packageName] = it
+            counterAt(now, packageName).openings += 1
         }
 
         session.inactiveSinceEpochMillis = null
@@ -326,50 +223,41 @@ class UsageEngine(
     private fun pauseSession(packageName: String, now: Long) {
         val session = liveSessions[packageName] ?: return
         session.activeSinceEpochMillis = null
-        if (session.inactiveSinceEpochMillis == null) {
-            session.inactiveSinceEpochMillis = now
-        }
+        session.inactiveSinceEpochMillis = session.inactiveSinceEpochMillis ?: now
         session.endedAtEpochMillis = maxOf(session.endedAtEpochMillis, now)
     }
 
-    private fun advanceTo(requestedNow: Long): List<SessionSnapshot> {
-        val previous = lastProcessedEpochMillis
-        val now = if (previous == null) requestedNow else maxOf(previous, requestedNow)
-
-        if (screenOn) {
-            foregroundPackage?.let { packageName ->
-                val session = liveSessions[packageName]
-                val activeSince = session?.activeSinceEpochMillis
-                if (session != null && activeSince != null && now > activeSince) {
-                    val elapsed = now - activeSince
-                    session.durationMillis += elapsed
-                    session.endedAtEpochMillis = now
-                    session.activeSinceEpochMillis = now
-                    addDuration(packageName, activeSince, now)
-                }
-            }
-        }
-
-        val finalized = mutableListOf<SessionSnapshot>()
-        val iterator = liveSessions.iterator()
-        while (iterator.hasNext()) {
-            val (_, session) = iterator.next()
-            val inactiveSince = session.inactiveSinceEpochMillis ?: continue
-            if (now - inactiveSince > debounceMillis) {
-                session.activeSinceEpochMillis = null
-                session.endedAtEpochMillis = inactiveSince
-                finalized += session.snapshot(isFinalized = true)
-                iterator.remove()
-            }
-        }
-
+    private fun advanceTo(now: Long): List<SessionSnapshot> {
+        if (now < (lastProcessedEpochMillis ?: now)) restartTimersAt(now)
         lastProcessedEpochMillis = now
-        return finalized
+
+        liveSessions.values.forEach { session ->
+            val activeSince = session.activeSinceEpochMillis ?: return@forEach
+            if (now > activeSince) {
+                session.durationMillis += now - activeSince
+                session.endedAtEpochMillis = now
+                session.activeSinceEpochMillis = now
+                addDuration(session.packageName, activeSince, now)
+            }
+        }
+
+        val expired = liveSessions.values.filter { session ->
+            session.inactiveSinceEpochMillis?.let { now - it > DEBOUNCE_MILLIS } == true
+        }
+        return expired.map { session ->
+            liveSessions.remove(session.packageName)
+            session.endedAtEpochMillis = checkNotNull(session.inactiveSinceEpochMillis)
+            session.snapshot(isFinalized = true)
+        }
     }
 
-    private fun incrementOpening(packageName: String, atEpochMillis: Long) {
-        val key = CounterKey(dateAt(atEpochMillis), packageName)
-        counters.getOrPut(key, ::MutableCounter).openings += 1
+    /** The device clock was set back: count on from the new time instead of adding the jump. */
+    private fun restartTimersAt(now: Long) {
+        liveSessions.values.forEach { session ->
+            session.activeSinceEpochMillis = session.activeSinceEpochMillis?.let { now }
+            session.inactiveSinceEpochMillis =
+                session.inactiveSinceEpochMillis?.coerceAtMost(now)
+        }
     }
 
     private fun addDuration(
@@ -379,27 +267,26 @@ class UsageEngine(
     ) {
         var segmentStart = startEpochMillis
         while (segmentStart < endEpochMillis) {
-            val date = dateAt(segmentStart)
-            val nextDayStart = date
+            val nextDayStart = dateAt(segmentStart)
                 .plusDays(1)
                 .atStartOfDay(zoneId)
                 .toInstant()
                 .toEpochMilli()
             val segmentEnd = minOf(endEpochMillis, nextDayStart)
-            val key = CounterKey(date, packageName)
-            counters.getOrPut(key, ::MutableCounter).durationMillis += segmentEnd - segmentStart
+            counterAt(segmentStart, packageName).durationMillis += segmentEnd - segmentStart
             segmentStart = segmentEnd
         }
     }
+
+    private fun counterAt(epochMillis: Long, packageName: String): MutableCounter =
+        counters.getOrPut(CounterKey(dateAt(epochMillis), packageName), ::MutableCounter)
 
     private fun dateAt(epochMillis: Long): LocalDate = Instant
         .ofEpochMilli(epochMillis)
         .atZone(zoneId)
         .toLocalDate()
 
-    private fun now(): Long = clock.millis()
-
-    companion object {
-        const val DEFAULT_DEBOUNCE_MILLIS: Long = 60_000L
+    private companion object {
+        const val DEBOUNCE_MILLIS = 60_000L
     }
 }

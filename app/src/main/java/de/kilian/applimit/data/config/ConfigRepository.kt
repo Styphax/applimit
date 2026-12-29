@@ -9,226 +9,118 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
-class ConfigRepository private constructor(
-    private val database: AppLimitDatabase,
-) {
+class ConfigRepository(context: Context) {
+    private val database = AppLimitDatabase.get(context)
     private val dao = database.configDao()
 
     fun observeConfiguration(): Flow<ConfigurationSnapshot> = database.invalidationTracker
-        .createFlow(
-            "monitored_apps",
-            "app_groups",
-            "plans",
-            "limit_rules",
-            emitInitialState = true,
-        )
+        .createFlow("monitored_apps", "app_groups", "plans", "limit_rules")
         .map { getConfiguration() }
         .distinctUntilChanged()
 
     suspend fun getConfiguration(): ConfigurationSnapshot = database.withTransaction {
-        readConfiguration()
+        ConfigurationSnapshot(
+            apps = dao.getMonitoredApps().map(MonitoredAppEntity::toModel),
+            groups = dao.getGroups().map(AppGroupEntity::toModel),
+            plans = dao.getPlans().map(PlanEntity::toModel),
+            limitRules = dao.getLimitRules().map(LimitRuleEntity::toModel),
+        )
     }
 
-    suspend fun replaceMonitoredApps(apps: List<MonitoredAppInput>) {
-        database.withTransaction {
-            val existingByPackage = dao.getMonitoredApps().associateBy { it.packageName }
-            val desiredByPackage = apps.associateBy { it.packageName }
+    suspend fun startMonitoring(packageName: String, label: String) {
+        dao.insertMonitoredApp(MonitoredAppEntity(packageName, label, groupId = null))
+    }
 
-            apps.forEach { input ->
-                val existing = existingByPackage[input.packageName]
-                dao.upsertMonitoredApps(
-                    listOf(
-                        MonitoredAppEntity(
-                            packageName = input.packageName,
-                            label = input.label.trim(),
-                            iconReference = input.iconReference,
-                            groupId = existing?.groupId,
-                        ),
-                    ),
-                )
-            }
-            existingByPackage.values
-                .filterNot { it.packageName in desiredByPackage }
-                .forEach { existing ->
-                    dao.deleteLimitRulesForTarget(TARGET_APP, existing.packageName)
-                    dao.deleteMonitoredApp(existing.packageName)
-                }
+    /** Also deletes the limits of the app. */
+    suspend fun stopMonitoring(packageName: String) {
+        database.withTransaction {
+            deleteLimitRules(LimitTarget.App(packageName))
+            dao.deleteMonitoredApp(packageName)
         }
     }
 
-    suspend fun createGroup(name: String): Long = database.withTransaction {
-        dao.insertGroup(AppGroupEntity(name = normalizedName(name, "Group")))
+    suspend fun createGroup(name: String) {
+        dao.insertGroup(AppGroupEntity(name = name))
     }
 
     suspend fun renameGroup(groupId: Long, name: String) {
-        require(groupId > 0L) { "Group id must be positive" }
-        database.withTransaction {
-            check(dao.updateGroupName(groupId, normalizedName(name, "Group")) == 1) {
-                "Unknown group id: $groupId"
-            }
-        }
+        check(dao.updateGroupName(groupId, name) == 1) { "Unknown group id: $groupId" }
     }
 
     suspend fun deleteGroup(groupId: Long) {
-        require(groupId > 0L) { "Group id must be positive" }
         database.withTransaction {
-            require(dao.groupExists(groupId)) { "Unknown group id: $groupId" }
-            dao.deleteLimitRulesForTarget(TARGET_GROUP, groupId.toString())
-            check(dao.deleteGroup(groupId) == 1)
+            deleteLimitRules(LimitTarget.Group(groupId))
+            check(dao.deleteGroup(groupId) == 1) { "Unknown group id: $groupId" }
         }
     }
 
     suspend fun assignAppToGroup(packageName: String, groupId: Long?) {
-        require(packageName.isNotBlank()) { "Package name must not be blank" }
-        require(groupId == null || groupId > 0L) { "Group id must be positive" }
-        database.withTransaction {
-            require(dao.monitoredAppExists(packageName)) { "Unknown monitored app: $packageName" }
-            require(groupId == null || dao.groupExists(groupId)) { "Unknown group id: $groupId" }
-            check(dao.updateAppGroup(packageName, groupId) == 1)
+        check(dao.updateAppGroup(packageName, groupId) == 1) {
+            "Unknown monitored app: $packageName"
         }
     }
 
-    suspend fun replacePlans(plans: List<PlanInput>): List<UsagePlan> {
+    suspend fun replacePlans(plans: List<PlanInput>) {
         ConfigurationValidator.requireValidPlans(plans)
-        return database.withTransaction {
-            applyPlanReplacement(plans)
-        }
-    }
-
-    suspend fun replaceTargetLimitRules(
-        planId: Long,
-        target: LimitTarget,
-        desiredRules: List<LimitRuleInput>,
-    ) {
-        require(desiredRules.all { it.id == null }) {
-            "Replacement rules must use their natural key, not an id"
-        }
-        require(desiredRules.all { it.planId == planId && it.target == target }) {
-            "Every replacement rule must belong to the requested plan and target"
-        }
-        require(desiredRules.map { it.type }.distinct().size == desiredRules.size) {
-            "Each limit rule type may appear only once"
-        }
-        desiredRules.forEach(ConfigurationValidator::requireValidRule)
-
         database.withTransaction {
-            require(dao.planExists(planId)) { "Unknown plan id: $planId" }
-            validateTarget(target)
-            val (targetType, targetId) = target.toStorageTarget()
-            val existingByType = dao.getLimitRulesForTarget(planId, targetType, targetId)
-                .associateBy { LimitRuleType.valueOf(it.ruleType) }
-            val desiredByType = desiredRules.associateBy(LimitRuleInput::type)
-
-            LimitRuleType.entries.forEach { type ->
-                val existing = existingByType[type]
-                val desired = desiredByType[type]
-                when {
-                    desired == null && existing != null -> dao.deleteLimitRule(existing.id)
-                    desired != null && (
-                        existing == null ||
-                            existing.value != desired.value ||
-                            existing.endMinute != desired.endMinute
-                        ) -> applyRule(desired)
+            val existingIds = dao.getPlans().map(PlanEntity::id)
+            val retainedIds = plans.mapNotNull(PlanInput::id)
+            require(existingIds.containsAll(retainedIds)) { "A plan id does not exist" }
+            (existingIds - retainedIds).forEach { dao.deletePlan(it) }
+            plans.forEach { input ->
+                val mask = input.weekdays.toWeekdayMask()
+                if (input.id == null) {
+                    dao.insertPlan(PlanEntity(name = input.name, weekdayMask = mask))
+                } else {
+                    dao.updatePlan(PlanEntity(input.id, input.name, mask))
                 }
             }
         }
     }
 
-    private suspend fun readConfiguration() = ConfigurationSnapshot(
-        apps = dao.getMonitoredApps().map(MonitoredAppEntity::toModel),
-        groups = dao.getGroups().map(AppGroupEntity::toModel),
-        plans = dao.getPlans().map(PlanEntity::toModel),
-        limitRules = dao.getLimitRules().map(LimitRuleEntity::toModel),
-    )
-
-    private suspend fun applyPlanReplacement(plans: List<PlanInput>): List<UsagePlan> {
-        val existingById = dao.getPlans().associateBy(PlanEntity::id)
-        val retainedIds = plans.mapNotNullTo(mutableSetOf(), PlanInput::id)
-        require(retainedIds.all(existingById::containsKey)) { "A plan id does not exist" }
-        existingById.keys.filterNot(retainedIds::contains).forEach { dao.deletePlan(it) }
-        return plans.map { input ->
-            val name = normalizedName(input.name, "Plan")
-            val mask = input.weekdays.toWeekdayMask()
-            val id = input.id
-            if (id == null) {
-                val generated = dao.insertPlan(PlanEntity(name = name, weekdayMask = mask))
-                UsagePlan(generated, name, input.weekdays)
-            } else {
-                check(dao.updatePlan(PlanEntity(id, name, mask)) == 1)
-                UsagePlan(id, name, input.weekdays)
-            }
+    /** [rules] are all limits that [target] should have in the plan. */
+    suspend fun replaceLimitRules(planId: Long, target: LimitTarget, rules: List<LimitRule>) {
+        rules.forEach(ConfigurationValidator::requireValidRule)
+        database.withTransaction {
+            // Limits reference their target only by text, so Room cannot check this.
+            require(targetExists(target)) { "Unknown limit target: $target" }
+            dao.deletePlanRulesForTarget(planId, target.storageType, target.storageId)
+            dao.insertLimitRules(
+                rules.map { rule ->
+                    LimitRuleEntity(
+                        planId = planId,
+                        targetType = target.storageType,
+                        targetId = target.storageId,
+                        ruleType = rule.type.name,
+                        value = rule.value,
+                        endMinute = rule.endMinute,
+                    )
+                },
+            )
         }
     }
 
-    private suspend fun applyRule(input: LimitRuleInput): Long {
-        val existing = findRule(input)
-        val (targetType, targetId) = input.target.toStorageTarget()
-        val entity = LimitRuleEntity(
-            id = existing?.id ?: 0L,
-            planId = input.planId,
-            targetType = targetType,
-            targetId = targetId,
-            ruleType = input.type.name,
-            value = input.value,
-            endMinute = input.endMinute,
-        )
-        return if (existing == null) dao.insertLimitRule(entity) else {
-            check(dao.updateLimitRule(entity) == 1)
-            existing.id
-        }
-    }
-
-    private suspend fun findRule(input: LimitRuleInput): LimitRuleEntity? {
-        val (targetType, targetId) = input.target.toStorageTarget()
-        return dao.getLimitRule(input.planId, targetType, targetId, input.type.name)
-    }
-
-    private suspend fun validateTarget(target: LimitTarget) {
-        require(targetExists(target)) { "Unknown limit target: $target" }
+    private suspend fun deleteLimitRules(target: LimitTarget) {
+        dao.deleteLimitRulesForTarget(target.storageType, target.storageId)
     }
 
     private suspend fun targetExists(target: LimitTarget): Boolean = when (target) {
         is LimitTarget.App -> dao.monitoredAppExists(target.packageName)
         is LimitTarget.Group -> dao.groupExists(target.groupId)
     }
-
-    companion object {
-        @Volatile
-        private var instance: ConfigRepository? = null
-
-        fun get(context: Context): ConfigRepository = instance ?: synchronized(this) {
-            instance ?: ConfigRepository(AppLimitDatabase.get(context)).also { instance = it }
-        }
-
-        private const val TARGET_APP = "APP"
-        private const val TARGET_GROUP = "GROUP"
-    }
 }
 
-private fun normalizedName(name: String, kind: String): String = name.trim().also {
-    require(it.isNotEmpty()) { "$kind name must not be blank" }
-}
-
-private fun MonitoredAppEntity.toModel() = MonitoredApp(packageName, label, iconReference, groupId)
+private fun MonitoredAppEntity.toModel() = MonitoredApp(packageName, label, groupId)
 private fun AppGroupEntity.toModel() = AppGroup(id, name)
 private fun PlanEntity.toModel() = UsagePlan(id, name, weekdayMask.toWeekdays())
 private fun LimitRuleEntity.toModel() = LimitRule(
-    id = id,
     planId = planId,
-    target = when (targetType) {
-        "APP" -> LimitTarget.App(targetId)
-        "GROUP" -> LimitTarget.Group(targetId.toLong())
-        else -> error("Unknown target type: $targetType")
-    },
+    target = LimitTarget.fromStorage(targetType, targetId)
+        ?: error("Unknown limit target: $targetType:$targetId"),
     type = LimitRuleType.valueOf(ruleType),
     value = value,
     endMinute = endMinute,
 )
-
-private fun LimitTarget.toStorageTarget(): Pair<String, String> = when (this) {
-    is LimitTarget.App -> "APP" to packageName
-    is LimitTarget.Group -> "GROUP" to groupId.toString()
-}
 
 private fun Set<DayOfWeek>.toWeekdayMask(): Int = fold(0) { mask, day ->
     mask or (1 shl (day.value - 1))

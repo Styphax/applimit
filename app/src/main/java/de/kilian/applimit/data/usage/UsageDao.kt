@@ -18,14 +18,14 @@ interface UsageDao {
     @Upsert
     suspend fun upsertDailyLimitGrants(grants: List<DailyLimitGrantEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    @Insert
     suspend fun insertRawEvent(event: RawUsageEventEntity)
 
     @Query("DELETE FROM raw_usage_events WHERE timestampEpochMillis < :cutoffEpochMillis")
     suspend fun deleteRawEventsBefore(cutoffEpochMillis: Long)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertFrictionEvent(event: FrictionEventEntity): Long
+    suspend fun insertFrictionEvent(event: FrictionEventEntity)
 
     @Query(
         """
@@ -36,13 +36,7 @@ interface UsageDao {
     )
     fun observeDailyCounters(date: String): Flow<List<DailyCounterEntity>>
 
-    @Query(
-        """
-        SELECT * FROM daily_counters
-        WHERE date >= :startDate AND date <= :endDate
-        ORDER BY date ASC, durationMillis DESC, openings DESC, packageName ASC
-        """,
-    )
+    @Query("SELECT * FROM daily_counters WHERE date >= :startDate AND date <= :endDate")
     fun observeDailyCountersInRange(
         startDate: String,
         endDate: String,
@@ -51,22 +45,10 @@ interface UsageDao {
     @Query("SELECT * FROM daily_counters WHERE date = :date")
     suspend fun getDailyCounters(date: String): List<DailyCounterEntity>
 
-    @Query(
-        """
-        SELECT * FROM daily_limit_grants
-        WHERE date = :date
-        ORDER BY targetType, targetId
-        """,
-    )
+    @Query("SELECT * FROM daily_limit_grants WHERE date = :date")
     suspend fun getDailyLimitGrants(date: String): List<DailyLimitGrantEntity>
 
-    @Query(
-        """
-        SELECT * FROM daily_limit_grants
-        WHERE date = :date
-        ORDER BY targetType, targetId
-        """,
-    )
+    @Query("SELECT * FROM daily_limit_grants WHERE date = :date")
     fun observeDailyLimitGrants(date: String): Flow<List<DailyLimitGrantEntity>>
 
     @Query("SELECT * FROM usage_sessions WHERE isFinalized = 0")
@@ -78,13 +60,12 @@ interface UsageDao {
         WHERE startedAtEpochMillis < :dayEndEpochMillis
           AND endedAtEpochMillis >= :dayStartEpochMillis
         ORDER BY startedAtEpochMillis DESC
-        LIMIT :limit
+        LIMIT 300
         """,
     )
     fun observeSessionsForDay(
         dayStartEpochMillis: Long,
         dayEndEpochMillis: Long,
-        limit: Int = 300,
     ): Flow<List<UsageSessionEntity>>
 
     @Query(
@@ -93,13 +74,12 @@ interface UsageDao {
         WHERE timestampEpochMillis >= :dayStartEpochMillis
           AND timestampEpochMillis < :dayEndEpochMillis
         ORDER BY timestampEpochMillis DESC, id DESC
-        LIMIT :limit
+        LIMIT 300
         """,
     )
     fun observeRawEventsForDay(
         dayStartEpochMillis: Long,
         dayEndEpochMillis: Long,
-        limit: Int = 300,
     ): Flow<List<RawUsageEventEntity>>
 
     @Query(

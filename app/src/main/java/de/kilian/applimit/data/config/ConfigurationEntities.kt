@@ -31,7 +31,6 @@ data class MonitoredAppEntity(
     @PrimaryKey
     val packageName: String,
     val label: String,
-    val iconReference: String?,
     val groupId: Long?,
 )
 
@@ -55,18 +54,14 @@ data class PlanEntity(
         ),
     ],
     indices = [
-        Index(value = ["planId"]),
-        Index(
-            value = ["planId", "targetType", "targetId", "ruleType"],
-            unique = true,
-        ),
+        Index(value = ["planId", "targetType", "targetId", "ruleType"], unique = true),
     ],
 )
 data class LimitRuleEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0L,
     val planId: Long,
-    /** APP or GROUP. Kept as text so migrations remain explicit and inspectable. */
+    /** APP or GROUP. */
     val targetType: String,
     /** Package name for APP; decimal group id for GROUP. */
     val targetId: String,

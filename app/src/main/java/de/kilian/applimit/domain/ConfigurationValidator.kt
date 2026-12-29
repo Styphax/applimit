@@ -1,12 +1,12 @@
 package de.kilian.applimit.domain
 
-import de.kilian.applimit.data.config.LimitRuleInput
+import de.kilian.applimit.data.config.LimitRule
 import de.kilian.applimit.data.config.LimitRuleType
 import de.kilian.applimit.data.config.PlanInput
 import java.time.DayOfWeek
 import java.util.Locale
 
-/** Last check before configuration reaches Room; the screens already block invalid input. */
+/** Last check before configuration reaches Room; the screens already block invalid rule. */
 object ConfigurationValidator {
     fun requireValidPlans(plans: List<PlanInput>) {
         val names = plans.map { it.name.trim().lowercase(Locale.ROOT) }
@@ -17,15 +17,15 @@ object ConfigurationValidator {
         }
     }
 
-    fun requireValidRule(input: LimitRuleInput) {
-        val end = input.endMinute
-        when (input.type) {
-            LimitRuleType.OPENINGS -> require(input.value > 0) { "Opening limit must be positive" }
-            LimitRuleType.MINUTES -> require(input.value in 1..MINUTES_PER_DAY) {
+    fun requireValidRule(rule: LimitRule) {
+        val end = rule.endMinute
+        when (rule.type) {
+            LimitRuleType.OPENINGS -> require(rule.value > 0) { "Opening limit must be positive" }
+            LimitRuleType.MINUTES -> require(rule.value in 1..MINUTES_PER_DAY) {
                 "Minute limit must be between 1 and 1440"
             }
             LimitRuleType.TIME_WINDOW -> require(
-                end != null && end <= MINUTES_PER_DAY && input.value in 0 until end,
+                end != null && end <= MINUTES_PER_DAY && rule.value in 0 until end,
             ) { "Allowed time window must satisfy 0 <= start < end <= 1440" }
         }
     }

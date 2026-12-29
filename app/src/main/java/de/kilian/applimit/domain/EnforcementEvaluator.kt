@@ -4,25 +4,20 @@ import de.kilian.applimit.data.config.ConfigurationSnapshot
 import de.kilian.applimit.data.config.LimitRule
 import de.kilian.applimit.data.config.LimitRuleType
 import de.kilian.applimit.data.config.LimitTarget
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
-import java.time.temporal.ChronoUnit
 
-/** Android-independent evaluation of today's configured limits. */
+/** Android-independent evaluation of the configured limits. */
 class EnforcementEvaluator(
     private val zoneId: ZoneId,
 ) {
     data class GrantTotals(
         val grantedMinutes: Int = 0,
         val grantedOpenings: Int = 0,
-    ) {
-        init {
-            require(grantedMinutes >= 0) { "grantedMinutes must not be negative" }
-            require(grantedOpenings >= 0) { "grantedOpenings must not be negative" }
-        }
-    }
+    )
 
     enum class WarningKind {
         MINUTES_EIGHTY_PERCENT,
@@ -39,8 +34,6 @@ class EnforcementEvaluator(
     data class Breach(
         val target: LimitTarget,
         val type: LimitRuleType,
-        val used: Long,
-        val effectiveLimit: Long,
     )
 
     data class HardBlock(
@@ -48,17 +41,16 @@ class EnforcementEvaluator(
         val nextAllowedAt: Instant?,
     )
 
+    /** An app without limits today gets an evaluation without warnings and blocks. */
     data class Evaluation(
-        val monitored: Boolean,
         val date: LocalDate,
-        val activePlanId: Long?,
         val warnings: List<Warning> = emptyList(),
         /** Smallest remaining time budget while it is in the final minute. */
         val countdownSeconds: Int? = null,
         val breaches: List<Breach> = emptyList(),
         val hardBlock: HardBlock? = null,
     ) {
-        val requiresFriction: Boolean get() = hardBlock == null && breaches.isNotEmpty()
+        val requiresFriction: Boolean get() = breaches.isNotEmpty()
     }
 
     data class GrantDelta(
@@ -82,23 +74,16 @@ class EnforcementEvaluator(
     ): Evaluation {
         val localNow = now.atZone(zoneId)
         val date = localNow.toLocalDate()
-        val monitoredApp = configuration.apps.firstOrNull { it.packageName == packageName }
-            ?: return Evaluation(monitored = false, date = date, activePlanId = null)
-        val plan = configuration.plans.firstOrNull { localNow.dayOfWeek in it.weekdays }
-            ?: return Evaluation(monitored = true, date = date, activePlanId = null)
-        val targets = linkedSetOf<LimitTarget>(LimitTarget.App(packageName)).apply {
-            monitoredApp.groupId?.let { add(LimitTarget.Group(it)) }
-        }
-        val rules = configuration.limitRules.filter { it.planId == plan.id && it.target in targets }
+        val rules = activeRules(localNow.dayOfWeek, packageName, configuration)
 
-        val blockedWindows = rules
-            .filter { it.type == LimitRuleType.TIME_WINDOW }
-            .filterNot { it.containsMinute(localNow.hour * 60 + localNow.minute) }
+        val minuteOfDay = localNow.hour * 60 + localNow.minute
+        val blockedWindows = rules.filter {
+            it.type == LimitRuleType.TIME_WINDOW &&
+                minuteOfDay !in it.value until requireNotNull(it.endMinute)
+        }
         if (blockedWindows.isNotEmpty()) {
             return Evaluation(
-                monitored = true,
                 date = date,
-                activePlanId = plan.id,
                 hardBlock = HardBlock(
                     blockedTargets = blockedWindows.mapTo(linkedSetOf(), LimitRule::target),
                     nextAllowedAt = findNextAllowedAt(localNow, packageName, configuration),
@@ -109,56 +94,45 @@ class EnforcementEvaluator(
         val todayCounters = counters.filter { it.date == date }
         val warnings = mutableListOf<Warning>()
         val breaches = mutableListOf<Breach>()
-        var smallestCountdownSeconds: Int? = null
+        val countdowns = mutableListOf<Int>()
 
         rules.forEach { rule ->
-            val usage = usageFor(rule.target, configuration, todayCounters)
+            val packages = configuration.packagesOf(rule.target)
+            val usage = todayCounters.filter { it.packageName in packages }
             val grants = targetGrants[rule.target] ?: GrantTotals()
             when (rule.type) {
                 LimitRuleType.OPENINGS -> {
+                    val used = usage.sumOf { it.openings.toLong() }
                     val effectiveLimit = rule.value.toLong() + grants.grantedOpenings
                     // N openings are usable. The attempt that would create N+1 is blocked.
-                    if (usage.openings > effectiveLimit) {
-                        breaches += Breach(
-                            target = rule.target,
-                            type = rule.type,
-                            used = usage.openings,
-                            effectiveLimit = effectiveLimit,
-                        )
-                    } else if (effectiveLimit >= 2L && usage.openings == effectiveLimit - 1L) {
+                    if (used > effectiveLimit) {
+                        breaches += Breach(rule.target, rule.type)
+                    } else if (effectiveLimit >= 2L && used == effectiveLimit - 1L) {
                         warnings += Warning(
-                            target = rule.target,
-                            kind = WarningKind.ONE_OPENING_REMAINING,
-                            effectiveLimit = effectiveLimit,
+                            rule.target,
+                            WarningKind.ONE_OPENING_REMAINING,
+                            effectiveLimit,
                         )
                     }
                 }
 
                 LimitRuleType.MINUTES -> {
-                    val effectiveLimitMillis =
+                    val used = usage.sumOf { it.durationMillis }
+                    val effectiveLimit =
                         (rule.value.toLong() + grants.grantedMinutes) * MILLIS_PER_MINUTE
-                    if (usage.durationMillis >= effectiveLimitMillis) {
-                        breaches += Breach(
-                            target = rule.target,
-                            type = rule.type,
-                            used = usage.durationMillis,
-                            effectiveLimit = effectiveLimitMillis,
-                        )
+                    val remaining = effectiveLimit - used
+                    if (remaining <= 0L) {
+                        breaches += Breach(rule.target, rule.type)
                     } else {
-                        val warningThreshold = (effectiveLimitMillis * 4L + 4L) / 5L
-                        if (usage.durationMillis >= warningThreshold) {
+                        if (used * 5L >= effectiveLimit * 4L) {
                             warnings += Warning(
-                                target = rule.target,
-                                kind = WarningKind.MINUTES_EIGHTY_PERCENT,
-                                effectiveLimit = effectiveLimitMillis,
+                                rule.target,
+                                WarningKind.MINUTES_EIGHTY_PERCENT,
+                                effectiveLimit,
                             )
                         }
-                        val remaining = effectiveLimitMillis - usage.durationMillis
-                        if (remaining in 1L..MILLIS_PER_MINUTE) {
-                            val seconds = ((remaining + 999L) / 1_000L).toInt()
-                            smallestCountdownSeconds = smallestCountdownSeconds
-                                ?.let { minOf(it, seconds) }
-                                ?: seconds
+                        if (remaining <= MILLIS_PER_MINUTE) {
+                            countdowns += ((remaining + 999L) / 1_000L).toInt()
                         }
                     }
                 }
@@ -168,11 +142,9 @@ class EnforcementEvaluator(
         }
 
         return Evaluation(
-            monitored = true,
             date = date,
-            activePlanId = plan.id,
             warnings = warnings,
-            countdownSeconds = smallestCountdownSeconds,
+            countdownSeconds = countdowns.minOrNull(),
             breaches = breaches,
         )
     }
@@ -182,119 +154,62 @@ class EnforcementEvaluator(
         breaches: Collection<Breach>,
         variant: GrantVariant,
     ): List<GrantDelta> = breaches
-        .groupBy(Breach::target)
-        .map { (target, targetBreaches) ->
+        .groupBy(Breach::target, Breach::type)
+        .map { (target, types) ->
             GrantDelta(
                 target = target,
-                grantedMinutes = if (targetBreaches.any { it.type == LimitRuleType.MINUTES }) {
-                    variant.minutes
-                } else {
-                    0
-                },
-                grantedOpenings = if (
-                    targetBreaches.any { it.type == LimitRuleType.OPENINGS }
-                ) {
-                    variant.openings
-                } else {
-                    0
-                },
+                grantedMinutes = if (LimitRuleType.MINUTES in types) variant.minutes else 0,
+                grantedOpenings = if (LimitRuleType.OPENINGS in types) variant.openings else 0,
             )
         }
-        .sortedBy { it.target.storageKey() }
 
     fun applyGrantDeltas(
         current: Map<LimitTarget, GrantTotals>,
         deltas: Collection<GrantDelta>,
-    ): Map<LimitTarget, GrantTotals> = current.toMutableMap().apply {
-        deltas.forEach { delta ->
-            val previous = get(delta.target) ?: GrantTotals()
-            put(
-                delta.target,
-                GrantTotals(
-                    grantedMinutes = previous.grantedMinutes + delta.grantedMinutes,
-                    grantedOpenings = previous.grantedOpenings + delta.grantedOpenings,
-                ),
-            )
-        }
+    ): Map<LimitTarget, GrantTotals> = current + deltas.associate { delta ->
+        val previous = current[delta.target] ?: GrantTotals()
+        delta.target to GrantTotals(
+            grantedMinutes = previous.grantedMinutes + delta.grantedMinutes,
+            grantedOpenings = previous.grantedOpenings + delta.grantedOpenings,
+        )
     }
 
+    /** Rules of the weekday's plan for the app itself and for its group. */
+    private fun activeRules(
+        dayOfWeek: DayOfWeek,
+        packageName: String,
+        configuration: ConfigurationSnapshot,
+    ): List<LimitRule> {
+        val app = configuration.apps.firstOrNull { it.packageName == packageName }
+            ?: return emptyList()
+        val plan = configuration.plans.firstOrNull { dayOfWeek in it.weekdays }
+            ?: return emptyList()
+        val targets = setOfNotNull(
+            LimitTarget.App(packageName),
+            app.groupId?.let(LimitTarget::Group),
+        )
+        return configuration.limitRules.filter { it.planId == plan.id && it.target in targets }
+    }
+
+    /** Start of the next period that lies inside every time window, at most one week ahead. */
     private fun findNextAllowedAt(
         now: ZonedDateTime,
         packageName: String,
         configuration: ConfigurationSnapshot,
-    ): Instant? {
-        var candidate = now.truncatedTo(ChronoUnit.MINUTES).plusMinutes(1L)
-        val searchEnd = now.plusDays(8L)
-        while (!candidate.isAfter(searchEnd)) {
-            if (isInsideAllWindows(candidate, packageName, configuration)) {
-                return candidate.toInstant()
-            }
-            candidate = candidate.plusMinutes(1L)
-        }
-        return null
+    ): Instant? = (0L..7L).firstNotNullOfOrNull { offset ->
+        val date = now.toLocalDate().plusDays(offset)
+        val windows = activeRules(date.dayOfWeek, packageName, configuration)
+            .filter { it.type == LimitRuleType.TIME_WINDOW }
+        val start = windows.maxOfOrNull { it.value } ?: 0
+        val end = windows.minOfOrNull { requireNotNull(it.endMinute) } ?: MINUTES_PER_DAY
+        date.atTime(start / 60, start % 60)
+            .atZone(zoneId)
+            .takeIf { start < end && it.isAfter(now) }
+            ?.toInstant()
     }
 
-    private fun isInsideAllWindows(
-        at: ZonedDateTime,
-        packageName: String,
-        configuration: ConfigurationSnapshot,
-    ): Boolean {
-        val monitoredApp = configuration.apps.firstOrNull { it.packageName == packageName }
-            ?: return true
-        val plan = configuration.plans.firstOrNull { at.dayOfWeek in it.weekdays }
-            ?: return true
-        val targets = linkedSetOf<LimitTarget>(LimitTarget.App(packageName)).apply {
-            monitoredApp.groupId?.let { add(LimitTarget.Group(it)) }
-        }
-        val minuteOfDay = at.hour * 60 + at.minute
-        return configuration.limitRules
-            .asSequence()
-            .filter {
-                it.planId == plan.id &&
-                    it.target in targets &&
-                    it.type == LimitRuleType.TIME_WINDOW
-            }
-            .all { it.containsMinute(minuteOfDay) }
-    }
-
-    private data class TargetUsage(
-        val openings: Long,
-        val durationMillis: Long,
-    )
-
-    private fun usageFor(
-        target: LimitTarget,
-        configuration: ConfigurationSnapshot,
-        counters: Collection<UsageEngine.DailyCounterSnapshot>,
-    ): TargetUsage {
-        val packages = when (target) {
-            is LimitTarget.App -> setOf(target.packageName)
-            is LimitTarget.Group -> configuration.apps
-                .asSequence()
-                .filter { it.groupId == target.groupId }
-                .mapTo(linkedSetOf()) { it.packageName }
-        }
-        return TargetUsage(
-            openings = counters
-                .asSequence()
-                .filter { it.packageName in packages }
-                .sumOf { it.openings.toLong() },
-            durationMillis = counters
-                .asSequence()
-                .filter { it.packageName in packages }
-                .sumOf { it.durationMillis },
-        )
-    }
-
-    private fun LimitRule.containsMinute(minuteOfDay: Int): Boolean =
-        minuteOfDay >= value && minuteOfDay < requireNotNull(endMinute)
-
-    private fun LimitTarget.storageKey(): String = when (this) {
-        is LimitTarget.App -> "APP:$packageName"
-        is LimitTarget.Group -> "GROUP:$groupId"
-    }
-
-    companion object {
-        private const val MILLIS_PER_MINUTE = 60_000L
+    private companion object {
+        const val MILLIS_PER_MINUTE = 60_000L
+        const val MINUTES_PER_DAY = 24 * 60
     }
 }

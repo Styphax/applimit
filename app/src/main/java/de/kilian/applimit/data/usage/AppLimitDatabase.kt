@@ -47,7 +47,20 @@ abstract class AppLimitDatabase : RoomDatabase() {
 
         private val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("DROP TABLE `pending_changes`")
+                listOf(
+                    "DROP TABLE `pending_changes`",
+                    "ALTER TABLE `monitored_apps` DROP COLUMN `iconReference`",
+                    "ALTER TABLE `daily_counters` DROP COLUMN `updatedAtEpochMillis`",
+                    "ALTER TABLE `daily_counters` DROP COLUMN `grantedOpenings`",
+                    "ALTER TABLE `daily_counters` DROP COLUMN `grantedMinutes`",
+                    "ALTER TABLE `daily_limit_grants` DROP COLUMN `updatedAtEpochMillis`",
+                    "DROP INDEX `index_usage_sessions_packageName_startedAtEpochMillis`",
+                    "DROP INDEX `index_daily_counters_date`",
+                    "DROP INDEX `index_daily_limit_grants_date`",
+                    "DROP INDEX `index_friction_events_timestampEpochMillis`",
+                    "DROP INDEX `index_friction_events_targetType_targetId_date`",
+                    "DROP INDEX `index_limit_rules_planId`",
+                ).forEach(db::execSQL)
             }
         }
     }

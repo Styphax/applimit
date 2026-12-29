@@ -12,6 +12,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
@@ -48,126 +49,35 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import de.kilian.applimit.data.OnboardingPreferences
 import de.kilian.applimit.service.AccessibilityStatus
-import de.kilian.applimit.service.ForegroundAnchorService
-import de.kilian.applimit.service.WatchdogScheduler
 import de.kilian.applimit.ui.config.ConfigurationHost
+import de.kilian.applimit.ui.config.ScreenHeader
 import de.kilian.applimit.ui.debug.DetectionDebugScreen
 import de.kilian.applimit.ui.theme.AppLimitTheme
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (AccessibilityStatus.isEnabled(this)) {
-            ForegroundAnchorService.start(this)
-            WatchdogScheduler.schedulePeriodic(this)
-        }
         enableEdgeToEdge()
         setContent {
             AppLimitTheme {
                 AppLimitRoot()
             }
-        }
-    }
-}
-
-@Composable
-private fun AppLimitRoot() {
-    val context = LocalContext.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val preferences = remember(context) { OnboardingPreferences(context.applicationContext) }
-    val manualState by produceState<OnboardingPreferences.State?>(
-        initialValue = null,
-        key1 = preferences,
-    ) {
-        preferences.state.collect { value = it }
-    }
-    var permissionState by remember(context) {
-        mutableStateOf(PermissionState.read(context))
-    }
-    var auxiliaryDestination by rememberSaveable { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(context, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (currentCoroutineContext().isActive) {
-                permissionState = PermissionState.read(context)
-                delay(750)
-            }
-        }
-    }
-
-    val onboardingComplete = manualState?.let { manual ->
-        manual.restrictedSettingsConfirmed &&
-            permissionState.accessibilityEnabled &&
-            permissionState.overlayGranted &&
-            permissionState.notificationsGranted &&
-            permissionState.batteryOptimizationIgnored &&
-            manual.neverSleepingAppConfirmed
-    } == true
-
-    when (auxiliaryDestination) {
-        AuxiliaryDestination.DETECTION_DEBUG.name -> DetectionDebugScreen(
-            onBack = { auxiliaryDestination = null },
-        )
-        AuxiliaryDestination.ONBOARDING.name -> AppLimitOnboarding(
-            onBackToMain = if (onboardingComplete) {
-                { auxiliaryDestination = null }
-            } else {
-                null
-            },
-            onOpenDetectionDebug = {
-                auxiliaryDestination = AuxiliaryDestination.DETECTION_DEBUG.name
-            },
-        )
-        else -> when {
-            manualState == null -> Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background,
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("AppLimit wird geladen …")
-                }
-            }
-            !onboardingComplete -> AppLimitOnboarding(
-                onOpenDetectionDebug = {
-                    auxiliaryDestination = AuxiliaryDestination.DETECTION_DEBUG.name
-                },
-            )
-            else -> ConfigurationHost(
-                onOpenOnboarding = {
-                    auxiliaryDestination = AuxiliaryDestination.ONBOARDING.name
-                },
-                onOpenDetectionDebug = {
-                    auxiliaryDestination = AuxiliaryDestination.DETECTION_DEBUG.name
-                },
-            )
         }
     }
 }
@@ -178,46 +88,58 @@ private enum class AuxiliaryDestination {
 }
 
 @Composable
-private fun AppLimitOnboarding(
-    onBackToMain: (() -> Unit)? = null,
-    onOpenDetectionDebug: () -> Unit,
-) {
+private fun AppLimitRoot() {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val preferences = remember(context) { OnboardingPreferences(context.applicationContext) }
-    val manualState by preferences.state.collectAsStateWithLifecycle(
-        initialValue = OnboardingPreferences.State(),
-    )
-    val scope = rememberCoroutineScope()
-
-    var permissionState by remember(context) {
-        mutableStateOf(PermissionState.read(context))
-    }
+    var setup by remember(context) { mutableStateOf(SetupState.read(context)) }
+    var auxiliaryDestination by rememberSaveable { mutableStateOf<AuxiliaryDestination?>(null) }
+    val refreshSetup = { setup = SetupState.read(context) }
 
     LaunchedEffect(context, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (currentCoroutineContext().isActive) {
-                permissionState = PermissionState.read(context)
+            while (true) {
+                refreshSetup()
                 delay(750)
             }
         }
     }
 
+    BackHandler(enabled = auxiliaryDestination != null) { auxiliaryDestination = null }
+
+    val openDetectionDebug = { auxiliaryDestination = AuxiliaryDestination.DETECTION_DEBUG }
+    when {
+        auxiliaryDestination == AuxiliaryDestination.DETECTION_DEBUG -> DetectionDebugScreen(
+            onBack = { auxiliaryDestination = null },
+        )
+        auxiliaryDestination == AuxiliaryDestination.ONBOARDING || !setup.isComplete ->
+            AppLimitOnboarding(
+                setup = setup,
+                onSetupChanged = refreshSetup,
+                onBackToMain = { auxiliaryDestination = null }.takeIf { setup.isComplete },
+                onOpenDetectionDebug = openDetectionDebug,
+            )
+        else -> ConfigurationHost(
+            onOpenOnboarding = { auxiliaryDestination = AuxiliaryDestination.ONBOARDING },
+            onOpenDetectionDebug = openDetectionDebug,
+        )
+    }
+}
+
+@Composable
+private fun AppLimitOnboarding(
+    setup: SetupState,
+    onSetupChanged: () -> Unit,
+    onBackToMain: (() -> Unit)?,
+    onOpenDetectionDebug: () -> Unit,
+) {
+    val context = LocalContext.current
+    val preferences = remember(context) { OnboardingPreferences(context) }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) {
-        permissionState = PermissionState.read(context)
+        onSetupChanged()
     }
-
-    val checks = listOf(
-        manualState.restrictedSettingsConfirmed,
-        permissionState.accessibilityEnabled,
-        permissionState.overlayGranted,
-        permissionState.notificationsGranted,
-        permissionState.batteryOptimizationIgnored,
-        manualState.neverSleepingAppConfirmed,
-    )
-    val completedCount = checks.count { it }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -240,23 +162,16 @@ private fun AppLimitOnboarding(
                     }
                     Spacer(Modifier.height(18.dp))
                 }
-                Text(
-                    text = "AppLimit einrichten",
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Sechs Schritte sorgen dafür, dass AppLimit auf deinem Galaxy zuverlässig arbeiten kann. Der Status wird automatisch aktualisiert, solange dieser Bildschirm geöffnet ist.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                ScreenHeader(
+                    title = "AppLimit einrichten",
+                    subtitle = "Sechs Schritte sorgen dafür, dass AppLimit auf deinem Galaxy zuverlässig arbeiten kann. Der Status wird automatisch aktualisiert, solange dieser Bildschirm geöffnet ist.",
                 )
             }
 
             item {
                 SetupSummaryCard(
-                    completedCount = completedCount,
-                    totalCount = checks.size,
+                    completedCount = setup.steps.count { it },
+                    totalCount = setup.steps.size,
                 )
             }
 
@@ -275,21 +190,18 @@ private fun AppLimitOnboarding(
                 PermissionStepCard(
                     number = 1,
                     title = "Eingeschränkte Einstellungen zulassen",
-                    ready = manualState.restrictedSettingsConfirmed,
+                    ready = setup.restrictedSettingsConfirmed,
                     details = "Wichtig bei Installation über Browser oder Datei-Manager:\n\n1. App-Info öffnen.\n2. Oben rechts auf das Drei-Punkte-Menü (⋮) tippen.\n3. „Eingeschränkte Einstellungen zulassen“ bestätigen.\n4. Zu AppLimit zurückkehren und den Schritt unten markieren.\n\nBei Installation über adb entfällt dieser Schritt: Android wendet die Sperre nur bei Browser-/Datei-Manager-Sideloads an; bei adb-Installationen erscheint das Menü gar nicht. Android bietet für den Schalter keinen auslesbaren Status. Die Bestätigung wird deshalb nur lokal gespeichert.",
                     primaryActionLabel = "App-Info öffnen",
                     onPrimaryAction = { context.openAppDetails() },
-                    secondaryActionLabel = if (manualState.restrictedSettingsConfirmed) {
+                    secondaryActionLabel = if (setup.restrictedSettingsConfirmed) {
                         "Bestätigung zurücksetzen"
                     } else {
                         "Als erledigt markieren"
                     },
                     onSecondaryAction = {
-                        scope.launch {
-                            preferences.setRestrictedSettingsConfirmed(
-                                !manualState.restrictedSettingsConfirmed,
-                            )
-                        }
+                        preferences.restrictedSettingsConfirmed = !setup.restrictedSettingsConfirmed
+                        onSetupChanged()
                     },
                 )
             }
@@ -298,15 +210,15 @@ private fun AppLimitOnboarding(
                 PermissionStepCard(
                     number = 2,
                     title = "Bedienungshilfe aktivieren",
-                    ready = permissionState.accessibilityEnabled,
-                    details = if (manualState.restrictedSettingsConfirmed) {
-                        "Öffne die installierten Dienste und aktiviere „AppLimit Überwachung“. Die Systemfreigabe wird hier live geprüft; die Detection läuft anschließend automatisch im Hintergrund."
+                    ready = setup.accessibilityEnabled,
+                    details = if (setup.restrictedSettingsConfirmed) {
+                        "Öffne die installierten Dienste und aktiviere „AppLimit Überwachung“. Die Systemfreigabe wird hier live geprüft; die Erkennung läuft anschließend automatisch im Hintergrund."
                     } else {
                         "Schließe zuerst Schritt 1 ab. Ohne „Eingeschränkte Einstellungen zulassen“ blockiert Android den Schalter für seitengeladene Apps."
                     },
                     primaryActionLabel = "Bedienungshilfen öffnen",
-                    primaryActionEnabled = manualState.restrictedSettingsConfirmed ||
-                        permissionState.accessibilityEnabled,
+                    primaryActionEnabled = setup.restrictedSettingsConfirmed ||
+                        setup.accessibilityEnabled,
                     onPrimaryAction = { context.openAccessibilitySettings() },
                 )
             }
@@ -315,7 +227,7 @@ private fun AppLimitOnboarding(
                 PermissionStepCard(
                     number = 3,
                     title = "Über anderen Apps anzeigen",
-                    ready = permissionState.overlayGranted,
+                    ready = setup.overlayGranted,
                     details = "Aktiviere „Zulassen“, damit AppLimit Countdown und Sperrbildschirm über der limitierten App anzeigen kann.",
                     primaryActionLabel = "Overlay-Freigabe öffnen",
                     onPrimaryAction = { context.openOverlaySettings() },
@@ -326,30 +238,26 @@ private fun AppLimitOnboarding(
                 PermissionStepCard(
                     number = 4,
                     title = "Benachrichtigungen erlauben",
-                    ready = permissionState.notificationsGranted,
+                    ready = setup.notificationsGranted,
                     details = "Benachrichtigungen werden für Vorwarnungen, den dauerhaften Dienststatus und Watchdog-Hinweise benötigt.",
-                    primaryActionLabel = if (permissionState.notificationsGranted) {
+                    primaryActionLabel = if (setup.notificationsGranted) {
                         "Benachrichtigungs-Einstellungen öffnen"
                     } else {
                         "Berechtigung anfragen"
                     },
                     onPrimaryAction = {
-                        if (permissionState.notificationsGranted) {
+                        if (setup.notificationsGranted) {
                             context.openNotificationSettings()
                         } else {
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     },
-                    secondaryActionLabel = if (permissionState.notificationsGranted) {
+                    secondaryActionLabel = if (setup.notificationsGranted) {
                         null
                     } else {
                         "Alternativ in Einstellungen öffnen"
                     },
-                    onSecondaryAction = if (permissionState.notificationsGranted) {
-                        null
-                    } else {
-                        { context.openNotificationSettings() }
-                    },
+                    onSecondaryAction = { context.openNotificationSettings() },
                 )
             }
 
@@ -357,15 +265,15 @@ private fun AppLimitOnboarding(
                 PermissionStepCard(
                     number = 5,
                     title = "Batterieoptimierung ausschalten",
-                    ready = permissionState.batteryOptimizationIgnored,
+                    ready = setup.batteryOptimizationIgnored,
                     details = "Bestätige die Systemabfrage, damit Android AppLimit nicht durch die normale Batterieoptimierung anhält. Der Status wird live geprüft.",
-                    primaryActionLabel = if (permissionState.batteryOptimizationIgnored) {
+                    primaryActionLabel = if (setup.batteryOptimizationIgnored) {
                         "Batterie-Einstellungen öffnen"
                     } else {
                         "Ausnahme anfordern"
                     },
                     onPrimaryAction = {
-                        if (permissionState.batteryOptimizationIgnored) {
+                        if (setup.batteryOptimizationIgnored) {
                             context.openBatteryOptimizationList()
                         } else {
                             context.requestBatteryOptimizationExemption()
@@ -378,21 +286,18 @@ private fun AppLimitOnboarding(
                 PermissionStepCard(
                     number = 6,
                     title = "In One UI niemals schlafen lassen",
-                    ready = manualState.neverSleepingAppConfirmed,
+                    ready = setup.neverSleepingAppConfirmed,
                     details = "Öffne die Akku-Einstellungen und gehe zu:\n\nGerätewartung → Akku → Hintergrundnutzungsgrenzen → Nie schlafende Apps (je nach One-UI-Text auch „Apps, die nie im Standby sind“).\n\nFüge AppLimit hinzu und stelle sicher, dass die Hintergrundnutzung nicht eingeschränkt ist. Android stellt dafür keinen verlässlichen Status-Check bereit. Falls der Watchdog nach einem One-UI-Update anschlägt, prüfe diese Einstellung und die Batterieoptimierung erneut.",
                     primaryActionLabel = "Samsung Akku-Einstellungen öffnen",
                     onPrimaryAction = { context.openSamsungBatterySettings() },
-                    secondaryActionLabel = if (manualState.neverSleepingAppConfirmed) {
+                    secondaryActionLabel = if (setup.neverSleepingAppConfirmed) {
                         "Bestätigung zurücksetzen"
                     } else {
                         "AppLimit wurde hinzugefügt"
                     },
                     onSecondaryAction = {
-                        scope.launch {
-                            preferences.setNeverSleepingAppConfirmed(
-                                !manualState.neverSleepingAppConfirmed,
-                            )
-                        }
+                        preferences.neverSleepingAppConfirmed = !setup.neverSleepingAppConfirmed
+                        onSetupChanged()
                     },
                 )
             }
@@ -458,7 +363,6 @@ private fun SetupSummaryCard(
                     .fillMaxWidth()
                     .height(8.dp)
                     .clip(CircleShape),
-                color = MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 gapSize = 0.dp,
                 drawStopIndicator = {},
@@ -564,9 +468,6 @@ private fun StatusChip(ready: Boolean) {
 
     Row(
         modifier = Modifier
-            .semantics {
-                stateDescription = if (ready) "Grün, bereit" else "Rot, offen"
-            }
             .clip(CircleShape)
             .background(background)
             .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -588,25 +489,38 @@ private fun StatusChip(ready: Boolean) {
     }
 }
 
-private data class PermissionState(
+private data class SetupState(
+    val restrictedSettingsConfirmed: Boolean,
     val accessibilityEnabled: Boolean,
     val overlayGranted: Boolean,
     val notificationsGranted: Boolean,
     val batteryOptimizationIgnored: Boolean,
+    val neverSleepingAppConfirmed: Boolean,
 ) {
+    val steps: List<Boolean>
+        get() = listOf(
+            restrictedSettingsConfirmed,
+            accessibilityEnabled,
+            overlayGranted,
+            notificationsGranted,
+            batteryOptimizationIgnored,
+            neverSleepingAppConfirmed,
+        )
+    val isComplete: Boolean get() = steps.all { it }
+
     companion object {
-        fun read(context: Context): PermissionState {
-            val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-            return PermissionState(
+        fun read(context: Context): SetupState {
+            val preferences = OnboardingPreferences(context)
+            return SetupState(
+                restrictedSettingsConfirmed = preferences.restrictedSettingsConfirmed,
                 accessibilityEnabled = AccessibilityStatus.isEnabled(context),
                 overlayGranted = Settings.canDrawOverlays(context),
-                notificationsGranted = ContextCompat.checkSelfPermission(
-                    context,
+                notificationsGranted = context.checkSelfPermission(
                     Manifest.permission.POST_NOTIFICATIONS,
                 ) == PackageManager.PERMISSION_GRANTED,
-                batteryOptimizationIgnored = powerManager.isIgnoringBatteryOptimizations(
-                    context.packageName,
-                ),
+                batteryOptimizationIgnored = context.getSystemService(PowerManager::class.java)
+                    .isIgnoringBatteryOptimizations(context.packageName),
+                neverSleepingAppConfirmed = preferences.neverSleepingAppConfirmed,
             )
         }
     }

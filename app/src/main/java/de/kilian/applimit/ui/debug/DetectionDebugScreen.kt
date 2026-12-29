@@ -41,6 +41,8 @@ import de.kilian.applimit.data.usage.DailyCounterEntity
 import de.kilian.applimit.data.usage.RawUsageEventEntity
 import de.kilian.applimit.data.usage.UsageRepository
 import de.kilian.applimit.data.usage.UsageSessionEntity
+import de.kilian.applimit.ui.config.InfoCard
+import de.kilian.applimit.ui.config.ScreenHeader
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -53,7 +55,7 @@ fun DetectionDebugScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val repository = remember(context) { UsageRepository.get(context.applicationContext) }
+    val repository = remember(context) { UsageRepository(context) }
     var today by remember { mutableStateOf(LocalDate.now()) }
 
     LaunchedEffect(Unit) {
@@ -63,7 +65,7 @@ fun DetectionDebugScreen(
         }
     }
 
-    val dayFlow = remember(repository, today) { repository.observeDay(today) }
+    val dayFlow = remember(repository, today) { repository.observeDebugDay(today) }
     val debugDay by dayFlow.collectAsStateWithLifecycle(
         initialValue = UsageRepository.DebugDay(),
     )
@@ -84,16 +86,9 @@ fun DetectionDebugScreen(
                     Text("Zurück zu AppLimit")
                 }
                 Spacer(Modifier.height(18.dp))
-                Text(
-                    text = "Detection-Debug",
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Heute, $today · Room-Livedaten. Zähler werden spätestens alle 7 Sekunden aktualisiert.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                ScreenHeader(
+                    title = "Detection-Debug",
+                    subtitle = "Heute, $today · Room-Livedaten.",
                 )
             }
 
@@ -105,7 +100,7 @@ fun DetectionDebugScreen(
             }
 
             if (debugDay.counters.isEmpty()) {
-                item { EmptyDebugCard("Noch keine getrackte Nutzer-App geöffnet.") }
+                item { InfoCard("Noch keine getrackte Nutzer-App geöffnet.") }
             } else {
                 items(
                     items = debugDay.counters,
@@ -120,13 +115,13 @@ fun DetectionDebugScreen(
 
             item {
                 DebugSectionHeader(
-                    title = "Berechnete Sessions",
+                    title = "Berechnete Sessions (letzte 300)",
                     count = debugDay.sessions.size,
                 )
             }
 
             if (debugDay.sessions.isEmpty()) {
-                item { EmptyDebugCard("Noch keine Session in Room.") }
+                item { InfoCard("Noch keine Session in Room.") }
             } else {
                 items(
                     items = debugDay.sessions,
@@ -141,14 +136,14 @@ fun DetectionDebugScreen(
 
             item {
                 DebugSectionHeader(
-                    title = "Roh-Events",
+                    title = "Roh-Events (letzte 300)",
                     count = debugDay.rawEvents.size,
                 )
             }
 
             if (debugDay.rawEvents.isEmpty()) {
                 item {
-                    EmptyDebugCard(
+                    InfoCard(
                         "Noch keine Events. Prüfe, ob „AppLimit Überwachung“ in den Bedienungshilfen aktiv ist.",
                     )
                 }
@@ -309,23 +304,6 @@ private fun RawEventCard(event: RawUsageEventEntity) {
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun EmptyDebugCard(message: String) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ),
-        shape = RoundedCornerShape(18.dp),
-    ) {
-        Text(
-            text = message,
-            modifier = Modifier.padding(16.dp),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 

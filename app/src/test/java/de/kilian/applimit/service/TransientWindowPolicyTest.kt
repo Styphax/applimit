@@ -6,7 +6,7 @@ import org.junit.Test
 
 class TransientWindowPolicyTest {
     @Test
-    fun evidenceBackedSamsungWalletFrameLayoutIsIgnored() {
+    fun samsungWalletOverlayIsIgnored() {
         assertTrue(
             TransientWindowPolicy.isOverlay(
                 "com.samsung.android.spay",

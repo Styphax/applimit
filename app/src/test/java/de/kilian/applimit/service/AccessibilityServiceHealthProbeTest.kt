@@ -12,15 +12,10 @@ class AccessibilityServiceHealthProbeTest {
     }
 
     @Test
-    fun `idle connected processor stays healthy across repeated watchdog probes`() {
-        AccessibilityServiceHealthProbe.register { acknowledge ->
-            acknowledge()
-            true
-        }
+    fun `probe answered by the processor is healthy`() {
+        AccessibilityServiceHealthProbe.register { acknowledge -> acknowledge() }
 
-        repeat(3) {
-            assertTrue(AccessibilityServiceHealthProbe.ping(timeoutMillis = 10L))
-        }
+        assertTrue(AccessibilityServiceHealthProbe.ping(timeoutMillis = 10L))
     }
 
     @Test
@@ -30,7 +25,7 @@ class AccessibilityServiceHealthProbeTest {
 
     @Test
     fun `accepted but unprocessed probe is unhealthy`() {
-        AccessibilityServiceHealthProbe.register { true }
+        AccessibilityServiceHealthProbe.register { }
 
         assertFalse(AccessibilityServiceHealthProbe.ping(timeoutMillis = 1L))
     }

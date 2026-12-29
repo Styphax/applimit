@@ -8,18 +8,20 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.PowerManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import de.kilian.applimit.data.config.ConfigRepository
 import de.kilian.applimit.data.config.ConfigurationSnapshot
 import de.kilian.applimit.data.config.LimitRuleType
 import de.kilian.applimit.data.config.LimitTarget
+import de.kilian.applimit.data.usage.DailyLimitGrantEntity
+import de.kilian.applimit.data.usage.FrictionEventEntity
 import de.kilian.applimit.data.usage.RawUsageEventEntity
 import de.kilian.applimit.data.usage.UsageRepository
-import de.kilian.applimit.domain.DeviceStateSnapshot
 import de.kilian.applimit.domain.DailyResetCoordinator
+import de.kilian.applimit.domain.DeviceStateSnapshot
 import de.kilian.applimit.domain.EnforcementEvaluator
-import de.kilian.applimit.domain.ScreenAvailabilityPolicy
-import de.kilian.applimit.domain.ScreenSignal
+import de.kilian.applimit.domain.EnforcementEvaluator.GrantVariant
 import de.kilian.applimit.domain.UsageEngine
 import java.time.Clock
 import java.time.Instant
@@ -35,8 +37,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -46,14 +46,13 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private sealed interface TrackingCommand {
         data class WindowChanged(
             val timestampEpochMillis: Long,
-            val packageName: String?,
-            val className: String?,
+            val window: ObservedWindow,
             val deviceState: DeviceStateSnapshot,
         ) : TrackingCommand
 
         data class ScreenChanged(
             val timestampEpochMillis: Long,
-            val signal: ScreenSignal,
+            val eventType: String,
             val deviceState: DeviceStateSnapshot,
         ) : TrackingCommand
 
@@ -63,7 +62,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
 
         data class ConfirmBlock(
             val id: String,
-            val variant: EnforcementEvaluator.GrantVariant,
+            val variant: GrantVariant,
         ) : TrackingCommand
 
         data class AbortBlock(val id: String) : TrackingCommand
@@ -75,45 +74,38 @@ class AppLimitAccessibilityService : AccessibilityService() {
         data class HealthProbe(val acknowledge: () -> Unit) : TrackingCommand
     }
 
-    private data class ActiveBlock(
-        val id: String,
-        val packageName: String,
-        val appLabel: String,
-        val evaluation: EnforcementEvaluator.Evaluation,
-        val isHardBlock: Boolean,
-    )
-
-    private data class EnforcementOutcome(
-        val finalizedSessions: List<UsageEngine.SessionSnapshot> = emptyList(),
-        val rawDecisionSuffix: String = "",
-        val mustPersist: Boolean = false,
-    )
-
     private data class ObservedWindow(
         val packageName: String?,
         val className: String?,
     )
 
-    private data class ForegroundReconciliationOutcome(
-        val change: UsageEngine.Change,
-        val resolution: ForegroundReconciliationPolicy.Resolution,
+    private data class ActiveBlock(
+        val id: String,
+        val packageName: String,
+        val evaluation: EnforcementEvaluator.Evaluation,
     ) {
-        val rawDecisionSuffix: String
-            get() = when (resolution.action) {
-                ForegroundReconciliationPolicy.Action.KEEP -> ""
-                ForegroundReconciliationPolicy.Action.TRACK ->
-                    "|RECONCILED_TRACK:${resolution.observedPackage}:${resolution.reason}"
-
-                ForegroundReconciliationPolicy.Action.CLEAR ->
-                    "|RECONCILED_CLEAR:${resolution.observedPackage}:${resolution.reason}"
-            }
+        val isHardBlock: Boolean get() = evaluation.hardBlock != null
     }
+
+    /** [blockReason] is null if the app may stay open. */
+    private data class EnforcementOutcome(
+        val finalizedSessions: List<UsageEngine.SessionSnapshot> = emptyList(),
+        val blockReason: String? = null,
+    ) {
+        val rawDecisionSuffix: String get() = blockReason?.let { "|$it" }.orEmpty()
+    }
+
+    /** [correction] is null if the window list confirms the current foreground app. */
+    private data class Reconciliation(
+        val change: UsageEngine.Change,
+        val correction: ForegroundReconciliationPolicy.Correction? = null,
+    )
 
     private val clock: Clock = Clock.systemDefaultZone()
     private var currentZoneId: ZoneId = ZoneId.systemDefault()
     private val engine = UsageEngine(clock, currentZoneId)
     private var evaluator = EnforcementEvaluator(currentZoneId)
-    private val dailyResetCoordinator = DailyResetCoordinator(clock) { ZoneId.systemDefault() }
+    private val dailyResetCoordinator = DailyResetCoordinator(clock, ZoneId::systemDefault)
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val commands = Channel<TrackingCommand>(capacity = Channel.UNLIMITED)
 
@@ -123,38 +115,34 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private lateinit var keyguardManager: KeyguardManager
     private lateinit var powerManager: PowerManager
     private lateinit var overlays: EnforcementOverlayController
-    private lateinit var notifier: EnforcementNotifier
+    private lateinit var notifier: AppLimitNotifier
 
     private var currentConfiguration = ConfigurationSnapshot()
     private var targetGrants: Map<LimitTarget, EnforcementEvaluator.GrantTotals> = emptyMap()
-    private var grantDate: LocalDate? = null
     private val deliveredWarningKeys = mutableSetOf<String>()
     private var activeBlock: ActiveBlock? = null
     private var commandProcessor: Job? = null
-    private var configurationCollector: Job? = null
     private var ticker: Job? = null
     private var tickerIntervalMillis: Long? = null
     private var hardBlockExpiryJob: Job? = null
-    private var receiverRegistered = false
     private var lastFlushEpochMillis = 0L
-    private var shutdownFlushed = false
 
     private val screenReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_TIMEZONE_CHANGED) {
-                commands.trySend(TrackingCommand.Tick)
-                return
-            }
-            val signal = when (intent?.action) {
-                Intent.ACTION_SCREEN_ON -> ScreenSignal.SCREEN_ON
-                Intent.ACTION_SCREEN_OFF -> ScreenSignal.SCREEN_OFF
-                Intent.ACTION_USER_PRESENT -> ScreenSignal.USER_PRESENT
-                else -> return
+        override fun onReceive(context: Context, intent: Intent) {
+            val eventType = when (intent.action) {
+                Intent.ACTION_SCREEN_ON -> "SCREEN_ON"
+                Intent.ACTION_SCREEN_OFF -> "SCREEN_OFF"
+                Intent.ACTION_USER_PRESENT -> "USER_PRESENT"
+                else -> {
+                    // The timezone changed. Every command checks the date and zone first.
+                    commands.trySend(TrackingCommand.Tick)
+                    return
+                }
             }
             commands.trySend(
                 TrackingCommand.ScreenChanged(
                     timestampEpochMillis = clock.millis(),
-                    signal = signal,
+                    eventType = eventType,
                     deviceState = readDeviceState(),
                 ),
             )
@@ -163,43 +151,21 @@ class AppLimitAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        shutdownFlushed = false
-        ForegroundAnchorService.start(applicationContext)
-        WatchdogScheduler.schedulePeriodic(applicationContext)
-        if (commandProcessor != null) {
-            registerHealthProbe()
-            commands.trySend(TrackingCommand.Tick)
-            return
-        }
+        if (commandProcessor != null) return
 
-        repository = UsageRepository.get(applicationContext)
-        configRepository = ConfigRepository.get(applicationContext)
-        packageClassifier = ForegroundPackageClassifier(applicationContext)
+        ForegroundAnchorService.start(this)
+        WatchdogScheduler.schedulePeriodic(this)
+        repository = UsageRepository(this)
+        configRepository = ConfigRepository(this)
+        packageClassifier = ForegroundPackageClassifier(this)
         keyguardManager = getSystemService(KeyguardManager::class.java)
         powerManager = getSystemService(PowerManager::class.java)
-        overlays = EnforcementOverlayController(applicationContext, serviceScope)
-        notifier = EnforcementNotifier(applicationContext).also { it.createChannels() }
-        val initialDeviceState = readDeviceState()
+        overlays = EnforcementOverlayController(this, serviceScope)
+        notifier = AppLimitNotifier(this).also { it.createChannels() }
         registerScreenReceiver()
         commandProcessor = serviceScope.launch {
-            val today = dailyResetCoordinator.poll().date
-            currentConfiguration = configRepository.getConfiguration()
-            val restoredSessions = repository.restoreSessions()
-            engine.restoreCounters(repository.restoreCounters(today))
-            engine.restoreSessions(restoredSessions)
-            restoreTargetGrants(today)
-            lastFlushEpochMillis = clock.millis()
-            val initialChange = engine.onDeviceStateChanged(initialDeviceState)
-            val resyncChange = resyncForeground(restoredSessions, initialDeviceState)
-            persist(
-                UsageEngine.Change(
-                    finalizedSessions =
-                        initialChange.finalizedSessions + resyncChange.finalizedSessions,
-                    sessionStarted = resyncChange.sessionStarted,
-                ),
-            )
-
-            configurationCollector = serviceScope.launch {
+            restoreState()
+            serviceScope.launch {
                 configRepository.observeConfiguration().collect { snapshot ->
                     commands.send(TrackingCommand.ConfigurationChanged(snapshot))
                 }
@@ -211,6 +177,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
 
             for (command in commands) {
                 ensureDayContext()
+                releaseExpiredHardBlock()
                 when (command) {
                     is TrackingCommand.WindowChanged -> handleWindowChanged(command)
                     is TrackingCommand.ScreenChanged -> handleScreenChanged(command)
@@ -218,16 +185,16 @@ class AppLimitAccessibilityService : AccessibilityService() {
                     is TrackingCommand.ConfirmBlock ->
                         handleConfirmBlock(command.id, command.variant)
                     is TrackingCommand.AbortBlock -> handleAbortBlock(command.id)
-                    is TrackingCommand.ReevaluateHardBlock ->
-                        handleReevaluateHardBlock(command.id)
+                    is TrackingCommand.ReevaluateHardBlock -> reevaluateHardBlock(command.id)
                     TrackingCommand.Tick -> handleTick()
-                    is TrackingCommand.HealthProbe -> Unit
+                    is TrackingCommand.HealthProbe -> command.acknowledge()
                 }
-                if (command is TrackingCommand.HealthProbe) command.acknowledge()
                 updateTicker()
             }
         }
-        registerHealthProbe()
+        AccessibilityServiceHealthProbe.register { acknowledge ->
+            commands.trySend(TrackingCommand.HealthProbe(acknowledge))
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -235,495 +202,320 @@ class AppLimitAccessibilityService : AccessibilityService() {
         commands.trySend(
             TrackingCommand.WindowChanged(
                 timestampEpochMillis = clock.millis(),
-                packageName = event.packageName?.toString(),
-                className = event.className?.toString(),
+                window = ObservedWindow(
+                    packageName = event.packageName?.toString(),
+                    className = event.className?.toString(),
+                ),
                 deviceState = readDeviceState(),
             ),
         )
     }
 
-    override fun onInterrupt() {
-        commands.trySend(
-            TrackingCommand.WindowChanged(
-                timestampEpochMillis = clock.millis(),
-                packageName = packageName,
-                className = "ACCESSIBILITY_SERVICE_INTERRUPTED",
-                deviceState = readDeviceState(),
-            ),
-        )
-    }
-
-    override fun onUnbind(intent: Intent?): Boolean {
-        AccessibilityServiceHealthProbe.unregister()
-        flushForShutdown()
-        return super.onUnbind(intent)
-    }
+    override fun onInterrupt() = Unit
 
     override fun onDestroy() {
         AccessibilityServiceHealthProbe.unregister()
-        flushForShutdown()
-        ticker?.cancel()
-        hardBlockExpiryJob?.cancel()
-        configurationCollector?.cancel()
-        if (::overlays.isInitialized) overlays.dismissAll()
-        if (receiverRegistered) {
+        if (commandProcessor != null) {
+            flushForShutdown()
+            overlays.dismissAll()
             unregisterReceiver(screenReceiver)
-            receiverRegistered = false
+            ForegroundAnchorService.stop(this)
         }
-        commands.close()
         serviceScope.cancel()
         super.onDestroy()
     }
 
     /** Best-effort final flush complements the seven-second cadence on orderly restarts. */
     private fun flushForShutdown() {
-        if (shutdownFlushed || !::repository.isInitialized || commandProcessor == null) return
-        shutdownFlushed = true
         val change = engine.tick()
-        val now = clock.millis()
+        val snapshot = engine.snapshot()
         runBlocking(Dispatchers.IO) {
             withTimeoutOrNull(SHUTDOWN_FLUSH_TIMEOUT_MILLIS) {
-                repository.persist(
-                    snapshot = engine.snapshot(),
-                    finalizedSessions = change.finalizedSessions,
-                    persistedAtEpochMillis = now,
-                )
+                repository.persist(snapshot, change.finalizedSessions)
             }
         }
     }
 
-    private fun registerHealthProbe() {
-        AccessibilityServiceHealthProbe.register { acknowledge ->
-            commands.trySend(TrackingCommand.HealthProbe(acknowledge)).isSuccess
-        }
+    private suspend fun restoreState() {
+        val deviceState = readDeviceState()
+        val today = dailyResetCoordinator.poll().date
+        currentConfiguration = configRepository.getConfiguration()
+        val restoredSessions = repository.restoreSessions()
+        engine.synchronizeCounters(repository.restoreCounters(today))
+        engine.restoreSessions(restoredSessions)
+        restoreTargetGrants(today)
+        val initialChange = engine.onDeviceStateChanged(deviceState)
+        val resyncChange = resyncForeground(restoredSessions, deviceState)
+        persist(initialChange.finalizedSessions + resyncChange.finalizedSessions)
     }
 
     private suspend fun handleWindowChanged(command: TrackingCommand.WindowChanged) {
-        val decision = packageClassifier.classify(command.packageName, command.className)
-        val screenAvailable = ScreenAvailabilityPolicy.isScreenAvailable(command.deviceState)
-        val reconciliation = if (decision.action == ForegroundPackageClassifier.Action.IGNORE_OVERLAY) {
+        val (packageName, className) = command.window
+        val decision = packageClassifier.classify(packageName, className)
+        val previousForeground = engine.foregroundPackage
+        val wasScreenOn = engine.screenOn
+        val isOverlay = decision.action == ForegroundPackageClassifier.Action.IGNORE_OVERLAY
+        val reconciliation = if (isOverlay) {
             reconcileForeground(command.deviceState)
         } else {
-            null
-        }
-        val change = when (decision.action) {
-            ForegroundPackageClassifier.Action.TRACK ->
-                engine.onForegroundChanged(decision.packageName, command.deviceState)
-
-            ForegroundPackageClassifier.Action.CLEAR_FOREGROUND ->
-                engine.onForegroundChanged(null, command.deviceState)
-
-            ForegroundPackageClassifier.Action.IGNORE_OVERLAY ->
-                checkNotNull(reconciliation).change
+            Reconciliation(engine.onForegroundChanged(decision.packageName, command.deviceState))
         }
 
-        val correctedToTrackedPackage =
-            reconciliation?.resolution?.action == ForegroundReconciliationPolicy.Action.TRACK
-        val foregroundPackage = engine.snapshot().foregroundPackage
-        val outcome = if (
-            foregroundPackage != null &&
-            (decision.action == ForegroundPackageClassifier.Action.TRACK || correctedToTrackedPackage) &&
-            screenAvailable
-        ) {
-            enforceForeground(foregroundPackage, change, command.deviceState)
-        } else {
-            if (activeBlock == null) overlays.dismissMinuteCountdown()
+        val correction = reconciliation.correction
+        val keepsForeground = isOverlay && correction == null &&
+            engine.foregroundPackage != null && command.deviceState.isAvailable
+        val outcome = if (keepsForeground) {
             EnforcementOutcome()
+        } else {
+            enforceForeground(reconciliation.change, command.deviceState)
         }
 
         // Enforcement above intentionally precedes Room I/O to minimize any target-app flash.
+        val correctionSuffix = correction
+            ?.let { "|RECONCILED_${it.action}:${it.observedPackage}:${it.reason}" }
+            .orEmpty()
         repository.insertRawEvent(
             RawUsageEventEntity(
                 timestampEpochMillis = command.timestampEpochMillis,
                 eventType = "TYPE_WINDOW_STATE_CHANGED",
-                reportedPackage = command.packageName,
+                reportedPackage = packageName,
                 resolvedPackage = decision.packageName,
-                decision = decision.reason + reconciliation?.rawDecisionSuffix.orEmpty() +
-                    outcome.rawDecisionSuffix,
-                className = command.className,
-                screenOn = screenAvailable,
+                decision = decision.reason + correctionSuffix + outcome.rawDecisionSuffix,
+                className = className,
+                screenOn = command.deviceState.isAvailable,
             ),
         )
-        persist(
-            UsageEngine.Change(
-                finalizedSessions = change.finalizedSessions + outcome.finalizedSessions,
-                sessionStarted = change.sessionStarted,
-            ),
+        persistIfNeeded(
+            change = reconciliation.change,
+            outcome = outcome,
+            stateChanged = engine.foregroundPackage != previousForeground ||
+                engine.screenOn != wasScreenOn,
         )
     }
 
     private suspend fun handleScreenChanged(command: TrackingCommand.ScreenChanged) {
-        val screenAvailable = ScreenAvailabilityPolicy.isScreenAvailable(command.deviceState)
         val change = engine.onDeviceStateChanged(command.deviceState)
-        val foregroundPackage = engine.snapshot().foregroundPackage
-        val outcome = if (screenAvailable && foregroundPackage != null) {
-            enforceForeground(foregroundPackage, change, command.deviceState)
-        } else {
-            overlays.dismissMinuteCountdown()
-            EnforcementOutcome()
-        }
+        val outcome = enforceForeground(change, command.deviceState)
         repository.insertRawEvent(
             RawUsageEventEntity(
                 timestampEpochMillis = command.timestampEpochMillis,
-                eventType = command.signal.rawEventType,
+                eventType = command.eventType,
                 reportedPackage = null,
-                resolvedPackage = engine.snapshot().foregroundPackage,
+                resolvedPackage = engine.foregroundPackage,
                 decision = when {
                     !command.deviceState.isInteractive -> "DEVICE_NOT_INTERACTIVE"
                     command.deviceState.isKeyguardLocked -> "WAITING_FOR_UNLOCK"
                     else -> "DEVICE_AVAILABLE${outcome.rawDecisionSuffix}"
                 },
                 className = null,
-                screenOn = screenAvailable,
+                screenOn = command.deviceState.isAvailable,
             ),
         )
-        persist(
-            UsageEngine.Change(
-                finalizedSessions = change.finalizedSessions + outcome.finalizedSessions,
-                sessionStarted = change.sessionStarted,
-            ),
-        )
+        persist(change.finalizedSessions + outcome.finalizedSessions)
     }
 
     private suspend fun handleConfigurationChanged(command: TrackingCommand.ConfigurationChanged) {
         currentConfiguration = command.snapshot
-        val block = activeBlock
-        if (block != null) {
-            val evaluation = evaluator.evaluate(
-                now = clock.instant(),
-                packageName = block.packageName,
-                configuration = currentConfiguration,
-                counters = engine.snapshot().counters,
-                targetGrants = targetGrants,
-            )
-            val remainsBlocked = if (block.isHardBlock) {
-                evaluation.monitored && evaluation.hardBlock != null
-            } else {
-                evaluation.monitored && evaluation.hardBlock == null && evaluation.requiresFriction
-            }
-            if (!remainsBlocked) {
-                hardBlockExpiryJob?.cancel()
-                hardBlockExpiryJob = null
-                overlays.dismissBlock()
-                activeBlock = null
-            } else if (block.isHardBlock) {
-                commands.trySend(TrackingCommand.ReevaluateHardBlock(block.id))
+        activeBlock?.let { block ->
+            if (block.isHardBlock) {
+                reevaluateHardBlock(block.id)
+            } else if (!evaluate(block.packageName).requiresFriction) {
+                clearActiveBlock()
             }
         }
-        val foregroundPackage = engine.snapshot().foregroundPackage
-        if (foregroundPackage == null) {
-            overlays.dismissMinuteCountdown()
-        } else {
-            val outcome = enforceForeground(
-                foregroundPackage,
-                UsageEngine.Change(),
-                readDeviceState(),
-            )
-            if (outcome.mustPersist || outcome.finalizedSessions.isNotEmpty()) {
-                persist(UsageEngine.Change(finalizedSessions = outcome.finalizedSessions))
-            }
-        }
+        val outcome = enforceForeground(UsageEngine.Change(), readDeviceState())
+        persistIfNeeded(UsageEngine.Change(), outcome)
     }
 
     private suspend fun handleTick() {
         val deviceState = readDeviceState()
-        val reconciliation = reconcileForeground(deviceState)
-        val tickChange = engine.tick()
-        val change = UsageEngine.Change(
-            finalizedSessions =
-                reconciliation.change.finalizedSessions + tickChange.finalizedSessions,
-            sessionStarted = reconciliation.change.sessionStarted,
-        )
-        if (reconciliation.resolution.action != ForegroundReconciliationPolicy.Action.KEEP) {
+        val (change, correction) = reconcileForeground(deviceState)
+        if (correction != null) {
             repository.insertRawEvent(
                 RawUsageEventEntity(
                     timestampEpochMillis = clock.millis(),
                     eventType = "FOREGROUND_RECONCILIATION",
-                    reportedPackage = reconciliation.resolution.observedPackage,
-                    resolvedPackage = reconciliation.resolution.packageName,
-                    decision = reconciliation.resolution.action.name + ":" +
-                        reconciliation.resolution.reason,
+                    reportedPackage = correction.observedPackage,
+                    resolvedPackage = correction.packageName,
+                    decision = "${correction.action}:${correction.reason}",
                     className = null,
-                    screenOn = ScreenAvailabilityPolicy.isScreenAvailable(deviceState),
+                    screenOn = deviceState.isAvailable,
                 ),
             )
         }
-        val foregroundPackage = engine.snapshot().foregroundPackage
-        val outcome = if (foregroundPackage != null) {
-            enforceForeground(foregroundPackage, change, deviceState)
-        } else {
-            if (activeBlock == null) overlays.dismissMinuteCountdown()
-            EnforcementOutcome()
-        }
-        val now = clock.millis()
-        if (
-            outcome.mustPersist ||
-            change.finalizedSessions.isNotEmpty() ||
-            outcome.finalizedSessions.isNotEmpty() ||
-            now - lastFlushEpochMillis >= FLUSH_INTERVAL_MILLIS
-        ) {
-            persist(
-                UsageEngine.Change(
-                    finalizedSessions = change.finalizedSessions + outcome.finalizedSessions,
-                ),
-            )
-        }
+        persistIfNeeded(change, enforceForeground(change, deviceState))
     }
 
-    private suspend fun enforceForeground(
-        packageName: String,
+    /** Warns about or blocks the app that the engine currently has in the foreground. */
+    private fun enforceForeground(
         usageChange: UsageEngine.Change,
         deviceState: DeviceStateSnapshot,
     ): EnforcementOutcome {
-        ensureGrantDate(dailyResetCoordinator.poll().date)
-        activeBlock?.let { block ->
-            if (block.packageName == packageName) {
-                val finalized = pauseRejectedForeground(packageName, usageChange, deviceState)
-                performGlobalAction(GLOBAL_ACTION_HOME)
-                return EnforcementOutcome(
-                    finalizedSessions = finalized,
-                    rawDecisionSuffix = "|BLOCK_REASSERTED",
-                    mustPersist = true,
-                )
-            }
-            return EnforcementOutcome()
-        }
-
-        val evaluation = evaluator.evaluate(
-            now = clock.instant(),
-            packageName = packageName,
-            configuration = currentConfiguration,
-            counters = engine.snapshot().counters,
-            targetGrants = targetGrants,
-        )
-        if (!evaluation.monitored) {
+        val packageName = engine.foregroundPackage
+        if (packageName == null || !deviceState.isAvailable) {
             overlays.dismissMinuteCountdown()
             return EnforcementOutcome()
         }
-
-        val appLabel = currentConfiguration.apps
-            .firstOrNull { it.packageName == packageName }
-            ?.label
-            ?: packageName
-        evaluation.hardBlock?.let { hardBlock ->
-            val finalized = pauseRejectedForeground(packageName, usageChange, deviceState)
-            activateHardBlock(packageName, appLabel, evaluation, hardBlock)
-            return EnforcementOutcome(
-                finalizedSessions = finalized,
-                rawDecisionSuffix = "|BLOCKED_TIME_WINDOW",
-                mustPersist = true,
-            )
+        activeBlock?.let { block ->
+            if (block.packageName != packageName) return EnforcementOutcome()
+            val finalized = rejectForeground(usageChange, deviceState)
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            return EnforcementOutcome(finalized, "BLOCK_REASSERTED")
         }
 
+        val evaluation = evaluate(packageName)
+        if (evaluation.hardBlock != null) {
+            val finalized = rejectForeground(usageChange, deviceState)
+            activateHardBlock(packageName, evaluation, evaluation.hardBlock)
+            return EnforcementOutcome(finalized, "BLOCKED_TIME_WINDOW")
+        }
         if (evaluation.requiresFriction) {
-            val finalized = pauseRejectedForeground(packageName, usageChange, deviceState)
-            val block = ActiveBlock(
-                id = UUID.randomUUID().toString(),
-                packageName = packageName,
-                appLabel = appLabel,
-                evaluation = evaluation,
-                isHardBlock = false,
-            )
-            activeBlock = block
-            performGlobalAction(GLOBAL_ACTION_HOME)
-            val labels = confirmationLabels(evaluation.breaches)
-            val shown = overlays.showFrictionBlock(
-                title = "$appLabel hat das Tageslimit erreicht",
-                reason = frictionReason(evaluation.breaches),
-                smallConfirmationLabel = labels.first,
-                largeConfirmationLabel = labels.second,
-                onConfirmSmall = {
-                    commands.trySend(
-                        TrackingCommand.ConfirmBlock(
-                            block.id,
-                            EnforcementEvaluator.GrantVariant.SMALL,
-                        ),
-                    )
-                },
-                onConfirmLarge = {
-                    commands.trySend(
-                        TrackingCommand.ConfirmBlock(
-                            block.id,
-                            EnforcementEvaluator.GrantVariant.LARGE,
-                        ),
-                    )
-                },
-                onAbort = { commands.trySend(TrackingCommand.AbortBlock(block.id)) },
-            )
-            performGlobalAction(GLOBAL_ACTION_HOME)
-            if (!shown) {
-                activeBlock = null
-                notifier.notifyOverlayUnavailable()
-            }
-            return EnforcementOutcome(
-                finalizedSessions = finalized,
-                rawDecisionSuffix = "|BLOCKED_FRICTION",
-                mustPersist = true,
-            )
+            val finalized = rejectForeground(usageChange, deviceState)
+            activateFrictionBlock(packageName, evaluation)
+            return EnforcementOutcome(finalized, "BLOCKED_FRICTION")
         }
 
-        deliverWarnings(evaluation, packageName)
+        deliverWarnings(evaluation)
         val countdown = evaluation.countdownSeconds
         if (countdown == null) {
             overlays.dismissMinuteCountdown()
-        } else if (!overlays.showMinuteCountdown(countdown, appLabel)) {
+        } else if (!overlays.showMinuteCountdown(countdown, appLabel(packageName))) {
             notifier.notifyOverlayUnavailable()
         }
         return EnforcementOutcome()
     }
 
-    private fun pauseRejectedForeground(
-        packageName: String,
+    private fun evaluate(packageName: String) = evaluator.evaluate(
+        now = clock.instant(),
+        packageName = packageName,
+        configuration = currentConfiguration,
+        counters = engine.snapshot().counters,
+        targetGrants = targetGrants,
+    )
+
+    private fun rejectForeground(
         usageChange: UsageEngine.Change,
         deviceState: DeviceStateSnapshot,
     ): List<UsageEngine.SessionSnapshot> {
         if (usageChange.sessionStarted) {
-            engine.rejectJustStartedOpening(packageName)
+            engine.rejectJustStartedOpening()
             return emptyList()
         }
         return engine.onForegroundChanged(null, deviceState).finalizedSessions
     }
 
+    private fun activateFrictionBlock(
+        packageName: String,
+        evaluation: EnforcementEvaluator.Evaluation,
+    ) {
+        val block = ActiveBlock(UUID.randomUUID().toString(), packageName, evaluation)
+        val types = evaluation.breaches.map { it.type }.toSet()
+        showBlock(block) {
+            overlays.showFrictionBlock(
+                title = "${appLabel(packageName)} hat das Tageslimit erreicht",
+                reason = frictionReason(evaluation.breaches),
+                confirmationLabel = { variant -> confirmationLabel(types, variant) },
+                onConfirm = { variant ->
+                    commands.trySend(TrackingCommand.ConfirmBlock(block.id, variant))
+                },
+                onAbort = { commands.trySend(TrackingCommand.AbortBlock(block.id)) },
+            )
+        }
+    }
+
     private fun activateHardBlock(
         packageName: String,
-        appLabel: String,
         evaluation: EnforcementEvaluator.Evaluation,
         hardBlock: EnforcementEvaluator.HardBlock,
     ) {
         hardBlockExpiryJob?.cancel()
-        val block = ActiveBlock(
-            id = UUID.randomUUID().toString(),
-            packageName = packageName,
-            appLabel = appLabel,
-            evaluation = evaluation,
-            isHardBlock = true,
-        )
+        val block = ActiveBlock(UUID.randomUUID().toString(), packageName, evaluation)
+        val shown = showBlock(block) {
+            overlays.showHardBlock(
+                title = "${appLabel(packageName)} ist gerade gesperrt",
+                reason = hardBlockReason(hardBlock.blockedTargets),
+                nextRelease = formatNextRelease(hardBlock.nextAllowedAt),
+                onAbort = { commands.trySend(TrackingCommand.AbortBlock(block.id)) },
+            )
+        }
+        if (shown && hardBlock.nextAllowedAt != null) {
+            hardBlockExpiryJob = serviceScope.launch {
+                delay((hardBlock.nextAllowedAt.toEpochMilli() - clock.millis()).coerceAtLeast(250L))
+                commands.send(TrackingCommand.ReevaluateHardBlock(block.id))
+            }
+        }
+    }
+
+    private fun showBlock(block: ActiveBlock, showOverlay: () -> Boolean): Boolean {
         activeBlock = block
         performGlobalAction(GLOBAL_ACTION_HOME)
-        val shown = overlays.showHardBlock(
-            title = "$appLabel ist gerade gesperrt",
-            reason = hardBlockReason(hardBlock.blockedTargets),
-            nextRelease = formatNextRelease(hardBlock.nextAllowedAt),
-            onAbort = { commands.trySend(TrackingCommand.AbortBlock(block.id)) },
-        )
+        val shown = showOverlay()
         performGlobalAction(GLOBAL_ACTION_HOME)
-        if (shown) {
-            scheduleHardBlockReevaluation(block, hardBlock.nextAllowedAt)
-        } else {
+        if (!shown) {
             activeBlock = null
             notifier.notifyOverlayUnavailable()
         }
+        return shown
     }
 
-    private fun scheduleHardBlockReevaluation(block: ActiveBlock, nextAllowedAt: Instant?) {
+    private fun clearActiveBlock() {
         hardBlockExpiryJob?.cancel()
-        if (nextAllowedAt == null) return
-        hardBlockExpiryJob = serviceScope.launch {
-            val remainingMillis = (nextAllowedAt.toEpochMilli() - clock.millis()).coerceAtLeast(250L)
-            delay(remainingMillis)
-            commands.send(TrackingCommand.ReevaluateHardBlock(block.id))
-        }
-    }
-
-    private suspend fun handleReevaluateHardBlock(id: String) {
-        val block = activeBlock?.takeIf { it.id == id && it.isHardBlock } ?: return
-        ensureGrantDate(dailyResetCoordinator.poll().date)
-        val evaluation = evaluator.evaluate(
-            now = clock.instant(),
-            packageName = block.packageName,
-            configuration = currentConfiguration,
-            counters = engine.snapshot().counters,
-            targetGrants = targetGrants,
-        )
-        val hardBlock = evaluation.hardBlock
-        if (!evaluation.monitored || hardBlock == null) {
-            hardBlockExpiryJob?.cancel()
-            hardBlockExpiryJob = null
-            overlays.dismissBlock()
-            activeBlock = null
-            performGlobalAction(GLOBAL_ACTION_HOME)
-            return
-        }
-        activateHardBlock(block.packageName, block.appLabel, evaluation, hardBlock)
-    }
-
-    private suspend fun handleConfirmBlock(
-        id: String,
-        variant: EnforcementEvaluator.GrantVariant,
-    ) {
-        val block = activeBlock?.takeIf { it.id == id && !it.isHardBlock } ?: return
-        restoreTargetGrants(block.evaluation.date)
-        val deltas = evaluator.frictionGrantDeltas(block.evaluation.breaches, variant)
-        if (deltas.isEmpty()) return
-        targetGrants = evaluator.applyGrantDeltas(targetGrants, deltas)
-        val grantedMinutes = if (deltas.any { it.grantedMinutes > 0 }) variant.minutes else 0
-        val grantedOpenings = if (deltas.any { it.grantedOpenings > 0 }) variant.openings else 0
-        engine.recordGrantedExtensions(
-            packageName = block.packageName,
-            date = block.evaluation.date,
-            grantedMinutes = grantedMinutes,
-            grantedOpenings = grantedOpenings,
-        )
-
-        val now = clock.millis()
-        repository.persist(
-            snapshot = engine.snapshot(),
-            finalizedSessions = emptyList(),
-            persistedAtEpochMillis = now,
-            targetGrants = targetGrants.toRepositorySnapshots(block.evaluation.date),
-            frictionEvent = frictionEvent(block, deltas, now, grantedMinutes, grantedOpenings),
-        )
-        lastFlushEpochMillis = now
         overlays.dismissBlock()
         activeBlock = null
-        val today = dailyResetCoordinator.poll().date
-        if (today != block.evaluation.date) {
-            restoreTargetGrants(today)
-            val currentEvaluation = evaluator.evaluate(
-                now = clock.instant(),
-                packageName = block.packageName,
-                configuration = currentConfiguration,
-                counters = engine.snapshot().counters,
-                targetGrants = targetGrants,
-            )
-            currentEvaluation.hardBlock?.let { hardBlock ->
-                activateHardBlock(
-                    block.packageName,
-                    block.appLabel,
-                    currentEvaluation,
-                    hardBlock,
-                )
-                return
-            }
+    }
+
+    /** The timer of a hard block does not run on while the phone sleeps. */
+    private fun releaseExpiredHardBlock() {
+        val block = activeBlock ?: return
+        val nextAllowedAt = block.evaluation.hardBlock?.nextAllowedAt ?: return
+        if (!nextAllowedAt.isAfter(clock.instant())) reevaluateHardBlock(block.id)
+    }
+
+    private fun reevaluateHardBlock(id: String) {
+        val block = activeBlock?.takeIf { it.id == id && it.isHardBlock } ?: return
+        val evaluation = evaluate(block.packageName)
+        if (evaluation.hardBlock == null) {
+            clearActiveBlock()
+            performGlobalAction(GLOBAL_ACTION_HOME)
+        } else {
+            activateHardBlock(block.packageName, evaluation, evaluation.hardBlock)
         }
+    }
+
+    private suspend fun handleConfirmBlock(id: String, variant: GrantVariant) {
+        val block = activeBlock?.takeIf { it.id == id && !it.isHardBlock } ?: return
+        val deltas = evaluator.frictionGrantDeltas(block.evaluation.breaches, variant)
+        targetGrants = evaluator.applyGrantDeltas(targetGrants, deltas)
+        val date = block.evaluation.date.toString()
+        repository.persistExtension(
+            snapshot = engine.snapshot(),
+            targetGrants = targetGrants.map { (target, grants) ->
+                DailyLimitGrantEntity(
+                    date = date,
+                    targetType = target.storageType,
+                    targetId = target.storageId,
+                    grantedOpenings = grants.grantedOpenings,
+                    grantedMinutes = grants.grantedMinutes,
+                )
+            },
+            frictionEvent = frictionEvent(block, deltas),
+        )
+        lastFlushEpochMillis = clock.millis()
+        clearActiveBlock()
         launchPackage(block.packageName)
     }
 
     private fun handleAbortBlock(id: String) {
         if (activeBlock?.id != id) return
-        hardBlockExpiryJob?.cancel()
-        hardBlockExpiryJob = null
-        overlays.dismissBlock()
-        activeBlock = null
+        clearActiveBlock()
         performGlobalAction(GLOBAL_ACTION_HOME)
     }
 
-    private fun deliverWarnings(
-        evaluation: EnforcementEvaluator.Evaluation,
-        packageName: String,
-    ) {
+    private fun deliverWarnings(evaluation: EnforcementEvaluator.Evaluation) {
         evaluation.warnings.forEach { warning ->
-            val key = buildString {
-                append(evaluation.date)
-                append(':')
-                append(warning.target.storageKey())
-                append(':')
-                append(warning.kind)
-                append(':')
-                append(warning.effectiveLimit)
-            }
-            if (!deliveredWarningKeys.add(key)) return@forEach
-            val label = targetLabel(warning.target, packageName)
+            val key = "${evaluation.date}:${warning.target.storageKey}:${warning.kind}"
+            if (!deliveredWarningKeys.add("$key:${warning.effectiveLimit}")) return@forEach
+            val label = targetLabel(warning.target)
             when (warning.kind) {
                 EnforcementEvaluator.WarningKind.MINUTES_EIGHTY_PERCENT ->
                     notifier.notifyMinuteBudgetWarning(key, label)
@@ -734,33 +526,24 @@ class AppLimitAccessibilityService : AccessibilityService() {
         }
     }
 
-    private suspend fun ensureGrantDate(date: LocalDate) {
-        if (grantDate != date) restoreTargetGrants(date)
-    }
-
-    /** Switches active configuration, counters, grants and warning dedupe as one queue step. */
+    /** Switches counters, grants and warning dedupe to a new date or timezone in one step. */
     private suspend fun ensureDayContext() {
         val transition = dailyResetCoordinator.poll()
-        if (!transition.changed) return
-
         if (transition.zoneChanged) {
-            val zoneChange = engine.updateZone(transition.zoneId)
+            persist(engine.updateZone(transition.zoneId).finalizedSessions)
             currentZoneId = transition.zoneId
             evaluator = EnforcementEvaluator(currentZoneId)
-            if (zoneChange.finalizedSessions.isNotEmpty()) persist(zoneChange)
             activeBlock?.takeIf(ActiveBlock::isHardBlock)?.let { block ->
                 commands.trySend(TrackingCommand.ReevaluateHardBlock(block.id))
             }
         }
         if (transition.dateChanged) {
-            currentConfiguration = configRepository.getConfiguration()
+            persist(engine.tick().finalizedSessions)
+            engine.dropCountersBefore(transition.date.minusDays(1))
             engine.synchronizeCounters(repository.restoreCounters(transition.date))
             restoreTargetGrants(transition.date)
-            activeBlock?.let {
-                hardBlockExpiryJob?.cancel()
-                hardBlockExpiryJob = null
-                overlays.dismissBlock()
-                activeBlock = null
+            if (activeBlock != null) {
+                clearActiveBlock()
                 performGlobalAction(GLOBAL_ACTION_HOME)
             }
         }
@@ -768,136 +551,83 @@ class AppLimitAccessibilityService : AccessibilityService() {
 
     private suspend fun restoreTargetGrants(date: LocalDate) {
         targetGrants = repository.restoreTargetGrants(date)
-            .mapNotNull { stored ->
-                stored.toLimitTarget()?.let { target ->
-                    target to EnforcementEvaluator.GrantTotals(
-                        grantedMinutes = stored.grantedMinutes,
-                        grantedOpenings = stored.grantedOpenings,
-                    )
-                }
-            }
-            .toMap()
-        grantDate = date
         deliveredWarningKeys.clear()
     }
 
-    private suspend fun persist(change: UsageEngine.Change) {
-        val now = clock.millis()
-        repository.persist(
-            snapshot = engine.snapshot(),
-            finalizedSessions = change.finalizedSessions,
-            persistedAtEpochMillis = now,
-        )
-        lastFlushEpochMillis = now
+    private suspend fun persistIfNeeded(
+        change: UsageEngine.Change,
+        outcome: EnforcementOutcome,
+        stateChanged: Boolean = false,
+    ) {
+        val finalizedSessions = change.finalizedSessions + outcome.finalizedSessions
+        val flushDue = clock.millis() - lastFlushEpochMillis !in 0 until FLUSH_INTERVAL_MILLIS
+        if (
+            stateChanged || change.sessionStarted || outcome.blockReason != null ||
+            finalizedSessions.isNotEmpty() || flushDue
+        ) {
+            persist(finalizedSessions)
+        }
+    }
+
+    private suspend fun persist(finalizedSessions: List<UsageEngine.SessionSnapshot>) {
+        repository.persist(engine.snapshot(), finalizedSessions)
+        lastFlushEpochMillis = clock.millis()
     }
 
     private fun frictionEvent(
         block: ActiveBlock,
         deltas: List<EnforcementEvaluator.GrantDelta>,
-        timestampEpochMillis: Long,
-        grantedMinutes: Int,
-        grantedOpenings: Int,
-    ): UsageRepository.FrictionEventRecord {
-        val targets = deltas.map(EnforcementEvaluator.GrantDelta::target).distinct()
-        val targetType = if (targets.size == 1) targets.single().storageType() else {
-            UsageRepository.TARGET_MULTIPLE
-        }
-        val targetId = if (targets.size == 1) targets.single().storageId() else {
-            targets.map { it.storageKey() }.sorted().joinToString(",")
-        }
-        val ruleTypes = block.evaluation.breaches.map { it.type }.distinct()
-        val ruleType = if (ruleTypes.size == 1) ruleTypes.single().name else {
-            UsageRepository.RULE_MULTIPLE
-        }
-        return UsageRepository.FrictionEventRecord(
+    ): FrictionEventEntity {
+        val target = deltas.map { it.target }.singleOrNull()
+        val ruleType = block.evaluation.breaches.map { it.type }.distinct().singleOrNull()
+        return FrictionEventEntity(
             id = block.id,
-            date = block.evaluation.date,
-            timestampEpochMillis = timestampEpochMillis,
+            date = block.evaluation.date.toString(),
+            timestampEpochMillis = clock.millis(),
             triggeringPackageName = block.packageName,
-            targetType = targetType,
-            targetId = targetId,
-            ruleType = ruleType,
-            grantedOpenings = grantedOpenings,
-            grantedMinutes = grantedMinutes,
+            targetType = target?.storageType ?: FrictionEventEntity.MULTIPLE,
+            targetId = target?.storageId
+                ?: deltas.map { it.target.storageKey }.sorted().joinToString(","),
+            ruleType = ruleType?.name ?: FrictionEventEntity.MULTIPLE,
+            grantedOpenings = deltas.maxOf { it.grantedOpenings },
+            grantedMinutes = deltas.maxOf { it.grantedMinutes },
         )
     }
 
-    private fun Map<LimitTarget, EnforcementEvaluator.GrantTotals>.toRepositorySnapshots(
-        date: LocalDate,
-    ): List<UsageRepository.TargetGrantSnapshot> = entries.map { (target, grants) ->
-        UsageRepository.TargetGrantSnapshot(
-            date = date,
-            targetType = target.storageType(),
-            targetId = target.storageId(),
-            grantedOpenings = grants.grantedOpenings,
-            grantedMinutes = grants.grantedMinutes,
-        )
-    }
+    private fun appLabel(packageName: String): String = targetLabel(LimitTarget.App(packageName))
 
-    private fun UsageRepository.TargetGrantSnapshot.toLimitTarget(): LimitTarget? = when (targetType) {
-        UsageRepository.TARGET_APP -> LimitTarget.App(targetId)
-        UsageRepository.TARGET_GROUP -> targetId.toLongOrNull()?.let(LimitTarget::Group)
-        else -> null
-    }
-
-    private fun targetLabel(target: LimitTarget, triggeringPackage: String): String = when (target) {
-        is LimitTarget.App -> currentConfiguration.apps
-            .firstOrNull { it.packageName == target.packageName }
-            ?.label
-            ?: triggeringPackage
-
-        is LimitTarget.Group -> currentConfiguration.groups
-            .firstOrNull { it.id == target.groupId }
-            ?.name
-            ?.let { "Gruppe $it" }
-            ?: "App-Gruppe"
+    private fun targetLabel(target: LimitTarget): String {
+        val label = currentConfiguration.labelOf(target)
+        return when (target) {
+            is LimitTarget.App -> label ?: target.packageName
+            is LimitTarget.Group -> label?.let { "Gruppe $it" } ?: "App-Gruppe"
+        }
     }
 
     private fun frictionReason(breaches: List<EnforcementEvaluator.Breach>): String {
         val types = breaches.map { it.type }.toSet()
         val limitText = when {
-            LimitRuleType.MINUTES in types && LimitRuleType.OPENINGS in types ->
-                "Zeit- und Öffnungslimit sind erreicht."
-
+            types.size > 1 -> "Zeit- und Öffnungslimit sind erreicht."
             LimitRuleType.MINUTES in types -> "Das Zeitlimit ist erreicht."
             else -> "Das Öffnungslimit ist erreicht."
         }
-        val targets = breaches
-            .map { targetLabel(it.target, "App") }
-            .distinct()
-            .joinToString(", ")
+        val targets = breaches.map { targetLabel(it.target) }.distinct().joinToString(", ")
         return "$limitText Betroffen: $targets"
     }
 
-    /** First = SMALL variant label, second = LARGE variant label. */
-    private fun confirmationLabels(
-        breaches: List<EnforcementEvaluator.Breach>,
-    ): Pair<String, String> {
-        val types = breaches.map { it.type }.toSet()
-        val small = EnforcementEvaluator.GrantVariant.SMALL
-        val large = EnforcementEvaluator.GrantVariant.LARGE
-        return when {
-            LimitRuleType.MINUTES in types && LimitRuleType.OPENINGS in types -> Pair(
-                "+${small.minutes} Minute und +${small.openings} Öffnung freigeben",
-                "+${large.minutes} Minuten und +${large.openings} Öffnungen freigeben",
-            )
-
-            LimitRuleType.MINUTES in types -> Pair(
-                "+${small.minutes} Minute freigeben",
-                "+${large.minutes} Minuten freigeben",
-            )
-
-            else -> Pair(
-                "+${small.openings} Öffnung freigeben",
-                "+${large.openings} Öffnungen freigeben",
-            )
-        }
+    private fun confirmationLabel(types: Set<LimitRuleType>, variant: GrantVariant): String {
+        val minutes = "+${variant.minutes} ${if (variant.minutes == 1) "Minute" else "Minuten"}"
+        val openings = "+${variant.openings} ${if (variant.openings == 1) "Öffnung" else "Öffnungen"}"
+        return listOfNotNull(
+            minutes.takeIf { LimitRuleType.MINUTES in types },
+            openings.takeIf { LimitRuleType.OPENINGS in types },
+        ).joinToString(" und ", postfix = " freigeben")
     }
 
     private fun hardBlockReason(targets: Set<LimitTarget>): String {
-        val labels = targets.map { targetLabel(it, "App") }.distinct().joinToString(", ")
+        val labels = targets.joinToString(", ", transform = ::targetLabel)
         return "Außerhalb des erlaubten Zeitfensters für $labels. " +
-            "Diese Sperre hat keine Friction-Freigabe."
+            "Diese Sperre lässt sich nicht verlängern."
     }
 
     private fun formatNextRelease(nextAllowedAt: Instant?): String = if (nextAllowedAt == null) {
@@ -910,9 +640,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private fun launchPackage(packageName: String) {
         val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return
         intent.addFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
         )
         try {
             startActivity(intent)
@@ -930,38 +658,18 @@ class AppLimitAccessibilityService : AccessibilityService() {
         restoredSessions: List<UsageEngine.SessionSnapshot>,
         deviceState: DeviceStateSnapshot,
     ): UsageEngine.Change {
-        if (!ScreenAvailabilityPolicy.isScreenAvailable(deviceState)) return UsageEngine.Change()
-        val activeWindow = try {
-            rootInActiveWindow?.let { root ->
-                root.packageName?.toString() to root.className?.toString()
-            }
-        } catch (_: RuntimeException) {
-            null
-        }
-        val persistedActivePackage = restoredSessions
-            .asSequence()
+        if (!deviceState.isAvailable) return UsageEngine.Change()
+        val lastActiveSession = restoredSessions
             .filter { it.inactiveSinceEpochMillis == null }
             .maxByOrNull { it.endedAtEpochMillis }
-            ?.packageName
-        val candidates = listOfNotNull(
-            activeWindow,
-            persistedActivePackage?.let { it to null },
-        ).distinct()
-        candidates.forEach { (candidate, className) ->
-            val decision = packageClassifier.classify(candidate, className)
-            when (decision.action) {
-                ForegroundPackageClassifier.Action.TRACK -> return engine.onForegroundChanged(
-                    decision.packageName,
-                    deviceState,
-                )
-
-                ForegroundPackageClassifier.Action.CLEAR_FOREGROUND ->
-                    return engine.onForegroundChanged(null, deviceState)
-
-                ForegroundPackageClassifier.Action.IGNORE_OVERLAY -> Unit
-            }
-        }
-        return UsageEngine.Change()
+        val decision = listOfNotNull(
+            readWindow { rootInActiveWindow },
+            lastActiveSession?.let { ObservedWindow(it.packageName, className = null) },
+        )
+            .map { packageClassifier.classify(it.packageName, it.className) }
+            .firstOrNull { it.action != ForegroundPackageClassifier.Action.IGNORE_OVERLAY }
+            ?: return UsageEngine.Change()
+        return engine.onForegroundChanged(decision.packageName, deviceState)
     }
 
     private fun readDeviceState(): DeviceStateSnapshot = DeviceStateSnapshot(
@@ -973,132 +681,71 @@ class AppLimitAccessibilityService : AccessibilityService() {
      * Corrects a stale engine foreground only when the interactive-window stack provides a
      * decisive user-app or launcher window. Transient overlays alone never clear the session.
      */
-    private fun reconcileForeground(
-        deviceState: DeviceStateSnapshot,
-    ): ForegroundReconciliationOutcome {
+    private fun reconcileForeground(deviceState: DeviceStateSnapshot): Reconciliation {
         val stateChange = engine.onDeviceStateChanged(deviceState)
-        val currentPackage = engine.snapshot().foregroundPackage
-        if (!ScreenAvailabilityPolicy.isScreenAvailable(deviceState) || currentPackage == null) {
-            return ForegroundReconciliationOutcome(
-                change = stateChange,
-                resolution = ForegroundReconciliationPolicy.Resolution(
-                    action = ForegroundReconciliationPolicy.Action.KEEP,
-                    packageName = currentPackage,
-                    observedPackage = null,
-                    reason = "NO_ACTIVE_TRACKED_FOREGROUND",
-                ),
-            )
-        }
+        val currentPackage = engine.foregroundPackage
+        if (!deviceState.isAvailable || currentPackage == null) return Reconciliation(stateChange)
 
         val candidates = readObservedWindows().map { observed ->
             val decision = packageClassifier.classify(observed.packageName, observed.className)
             ForegroundReconciliationPolicy.Candidate(
-                packageName = decision.packageName ?: observed.packageName,
-                className = observed.className,
-                action = when (decision.action) {
-                    ForegroundPackageClassifier.Action.TRACK ->
-                        ForegroundReconciliationPolicy.CandidateAction.TRACK
-
-                    ForegroundPackageClassifier.Action.CLEAR_FOREGROUND ->
-                        ForegroundReconciliationPolicy.CandidateAction.CLEAR
-
-                    ForegroundPackageClassifier.Action.IGNORE_OVERLAY ->
-                        ForegroundReconciliationPolicy.CandidateAction.IGNORE
-                },
+                packageName = observed.packageName,
+                action = decision.action,
                 reason = decision.reason,
             )
         }
-        val resolution = ForegroundReconciliationPolicy.resolve(currentPackage, candidates)
-        val foregroundChange = when (resolution.action) {
-            ForegroundReconciliationPolicy.Action.KEEP -> UsageEngine.Change()
-            ForegroundReconciliationPolicy.Action.TRACK ->
-                engine.onForegroundChanged(resolution.packageName, deviceState)
-
-            ForegroundReconciliationPolicy.Action.CLEAR ->
-                engine.onForegroundChanged(null, deviceState)
-        }
-        return ForegroundReconciliationOutcome(
+        val correction = ForegroundReconciliationPolicy.resolve(currentPackage, candidates)
+            ?: return Reconciliation(stateChange)
+        val correctedChange = engine.onForegroundChanged(correction.packageName, deviceState)
+        return Reconciliation(
             change = UsageEngine.Change(
                 finalizedSessions =
-                    stateChange.finalizedSessions + foregroundChange.finalizedSessions,
-                sessionStarted = stateChange.sessionStarted || foregroundChange.sessionStarted,
+                    stateChange.finalizedSessions + correctedChange.finalizedSessions,
+                sessionStarted = correctedChange.sessionStarted,
             ),
-            resolution = resolution,
+            correction = correction,
         )
     }
 
     /** Reads only package/class metadata, ordered from the active top application window down. */
-    private fun readObservedWindows(): List<ObservedWindow> {
-        val observed = mutableListOf<ObservedWindow>()
-        val interactiveWindows = try {
-            windows
-        } catch (_: RuntimeException) {
-            emptyList()
-        }
-        interactiveWindows
-            .asSequence()
-            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            .sortedWith(
-                compareByDescending<AccessibilityWindowInfo> { it.isActive }
-                    .thenByDescending { it.isFocused }
-                    .thenByDescending { it.layer },
-            )
-            .forEach { window ->
-                val candidate = try {
-                    window.root?.let { root ->
-                        ObservedWindow(
-                            packageName = root.packageName?.toString(),
-                            className = root.className?.toString(),
-                        )
-                    }
-                } catch (_: RuntimeException) {
-                    null
-                }
-                if (candidate != null) observed += candidate
-            }
+    private fun readObservedWindows(): List<ObservedWindow> = windows
+        .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        .sortedWith(
+            compareByDescending<AccessibilityWindowInfo> { it.isActive }
+                .thenByDescending { it.isFocused }
+                .thenByDescending { it.layer },
+        )
+        .mapNotNull { window -> readWindow { window.root } } +
+        listOfNotNull(readWindow { rootInActiveWindow })
 
-        val activeRoot = try {
-            rootInActiveWindow?.let { root ->
-                ObservedWindow(
-                    packageName = root.packageName?.toString(),
-                    className = root.className?.toString(),
-                )
-            }
-        } catch (_: RuntimeException) {
-            null
-        }
-        if (activeRoot != null) observed += activeRoot
-        return observed.distinctBy { it.packageName to it.className }
+    /** Another app can close its window while it is being read. */
+    private fun readWindow(readRoot: () -> AccessibilityNodeInfo?): ObservedWindow? = try {
+        readRoot()?.let { ObservedWindow(it.packageName?.toString(), it.className?.toString()) }
+    } catch (_: RuntimeException) {
+        null
     }
 
     private fun updateTicker() {
-        val snapshot = engine.snapshot()
-        val foregroundPackage = snapshot.foregroundPackage
         val desiredInterval = TrackingCadencePolicy.intervalMillis(
             hasLiveSessions = engine.requiresTicking(),
-            screenOn = snapshot.screenOn,
-            foregroundPackage = foregroundPackage,
+            screenOn = engine.screenOn,
+            foregroundPackage = engine.foregroundPackage,
             monitoredPackages = currentConfiguration.apps.mapTo(mutableSetOf()) { it.packageName },
         )
-        if (desiredInterval != null) {
-            if (ticker?.isActive == true && tickerIntervalMillis == desiredInterval) return
-            ticker?.cancel()
-            tickerIntervalMillis = desiredInterval
-            ticker = serviceScope.launch {
-                while (isActive) {
-                    delay(desiredInterval)
+        if (desiredInterval == tickerIntervalMillis) return
+        ticker?.cancel()
+        tickerIntervalMillis = desiredInterval
+        ticker = desiredInterval?.let { interval ->
+            serviceScope.launch {
+                while (true) {
+                    delay(interval)
                     commands.send(TrackingCommand.Tick)
                 }
             }
-        } else {
-            ticker?.cancel()
-            ticker = null
-            tickerIntervalMillis = null
         }
     }
 
     private fun registerScreenReceiver() {
-        if (receiverRegistered) return
         registerReceiver(
             screenReceiver,
             IntentFilter().apply {
@@ -1109,20 +756,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
             },
             Context.RECEIVER_NOT_EXPORTED,
         )
-        receiverRegistered = true
     }
-
-    private fun LimitTarget.storageType(): String = when (this) {
-        is LimitTarget.App -> UsageRepository.TARGET_APP
-        is LimitTarget.Group -> UsageRepository.TARGET_GROUP
-    }
-
-    private fun LimitTarget.storageId(): String = when (this) {
-        is LimitTarget.App -> packageName
-        is LimitTarget.Group -> groupId.toString()
-    }
-
-    private fun LimitTarget.storageKey(): String = "${storageType()}:${storageId()}"
 
     private companion object {
         const val FLUSH_INTERVAL_MILLIS = 7_000L

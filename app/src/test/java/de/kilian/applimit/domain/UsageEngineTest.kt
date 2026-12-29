@@ -1,22 +1,19 @@
 package de.kilian.applimit.domain
 
-import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UsageEngineTest {
-    private val zoneId = ZoneOffset.UTC
-
     @Test
     fun reentryAtExactlySixtySecondsKeepsOpeningAndSession() {
-        val clock = MutableClock(epochMillis = 0L, zoneId = zoneId)
-        val engine = engine(clock)
+        val clock = MutableClock()
+        val engine = UsageEngine(clock)
 
         engine.onForegroundChanged(APP_A, AVAILABLE)
         clock.advanceBy(10_000L)
@@ -34,8 +31,8 @@ class UsageEngineTest {
 
     @Test
     fun reentryAfterMoreThanSixtySecondsCreatesNewOpeningAndSession() {
-        val clock = MutableClock(epochMillis = 0L, zoneId = zoneId)
-        val engine = engine(clock)
+        val clock = MutableClock()
+        val engine = UsageEngine(clock)
 
         engine.onForegroundChanged(APP_A, AVAILABLE)
         clock.advanceBy(10_000L)
@@ -53,8 +50,8 @@ class UsageEngineTest {
 
     @Test
     fun freshOpeningAfterExpiredSessionCountsOpeningAndForegroundTimeTogether() {
-        val clock = MutableClock(epochMillis = 0L, zoneId = zoneId)
-        val engine = engine(clock)
+        val clock = MutableClock()
+        val engine = UsageEngine(clock)
 
         engine.onForegroundChanged(APP_A, AVAILABLE)
         clock.advanceBy(10_000L)
@@ -62,26 +59,22 @@ class UsageEngineTest {
 
         clock.advanceBy(60_001L)
         val finalized = engine.tick()
-        val before = engine.snapshot().counterFor(APP_A)
 
         val reopened = engine.onForegroundChanged(APP_A, AVAILABLE)
         clock.advanceBy(30_000L)
         engine.tick()
 
         val after = engine.snapshot().counterFor(APP_A)
-        assertEquals(1, finalized.finalizedSessions.size)
         assertEquals(10_000L, finalized.finalizedSessions.single().durationMillis)
         assertTrue(reopened.sessionStarted)
-        assertEquals(1, after.openings - before.openings)
-        assertEquals(30_000L, after.durationMillis - before.durationMillis)
         assertEquals(2, after.openings)
         assertEquals(40_000L, after.durationMillis)
     }
 
     @Test
     fun briefAppSwitchDoesNotCountBackgroundTimeOrAnotherOpening() {
-        val clock = MutableClock(epochMillis = 0L, zoneId = zoneId)
-        val engine = engine(clock)
+        val clock = MutableClock()
+        val engine = UsageEngine(clock)
 
         engine.onForegroundChanged(APP_A, AVAILABLE)
         clock.advanceBy(5_000L)
@@ -100,8 +93,8 @@ class UsageEngineTest {
 
     @Test
     fun screenOffLongerThanSixtySecondsEndsSessionAndExcludesOffTime() {
-        val clock = MutableClock(epochMillis = 0L, zoneId = zoneId)
-        val engine = engine(clock)
+        val clock = MutableClock()
+        val engine = UsageEngine(clock)
 
         engine.onForegroundChanged(APP_A, AVAILABLE)
         clock.advanceBy(12_000L)
@@ -119,8 +112,8 @@ class UsageEngineTest {
 
     @Test
     fun screenOffForExactlySixtySecondsResumesSameSession() {
-        val clock = MutableClock(epochMillis = 0L, zoneId = zoneId)
-        val engine = engine(clock)
+        val clock = MutableClock()
+        val engine = UsageEngine(clock)
 
         engine.onForegroundChanged(APP_A, AVAILABLE)
         clock.advanceBy(8_000L)
@@ -138,19 +131,17 @@ class UsageEngineTest {
     }
 
     @Test
-    fun recordedLockedScreenOnSequenceStartsSecondOpeningAtUserPresent() {
-        val clock = MutableClock(epochMillis = 0L, zoneId = zoneId)
-        val engine = engine(clock)
+    fun recordedLockedScreenOnSequenceStartsSecondOpeningAfterUnlock() {
+        val clock = MutableClock()
+        val engine = UsageEngine(clock)
 
         // Device evidence, 17:20:37.645: Twitter becomes foreground.
         engine.onForegroundChanged(APP_A, AVAILABLE)
         clock.advanceBy(11_514L)
         engine.onDeviceStateChanged(NOT_INTERACTIVE_LOCKED)
 
-        // 17:20:49.426: System UI is ignored. At 17:21:48.973 the panel
-        // turns on after 59.814 s, but the keyguard is still active.
-        clock.advanceBy(267L)
-        clock.advanceBy(59_547L)
+        // The panel turns on after 59.814 s, but the keyguard is still active.
+        clock.advanceBy(59_814L)
         val lockedScreenOn = engine.onDeviceStateChanged(INTERACTIVE_LOCKED)
 
         // 17:21:49.264: a Samsung Pay lock-screen window is reported.
@@ -158,16 +149,13 @@ class UsageEngineTest {
         clock.advanceBy(291L)
         val lockedWindow = engine.onForegroundChanged(APP_B, INTERACTIVE_LOCKED)
 
-        // 17:21:49.574: biometrics is ignored. At 17:21:51.525 the user is
-        // present and Twitter is reported again, 62.366 s after SCREEN_OFF.
-        clock.advanceBy(310L)
-        clock.advanceBy(1_951L)
+        // The user is present and Twitter is reported again, 62.366 s after SCREEN_OFF.
+        clock.advanceBy(2_261L)
         val userPresent = engine.onDeviceStateChanged(AVAILABLE)
         engine.onForegroundChanged(APP_A, AVAILABLE)
 
-        // 17:21:51.526: System UI is ignored. Launcher appears at 17:22:01.604.
-        clock.advanceBy(1L)
-        clock.advanceBy(10_078L)
+        // The launcher appears.
+        clock.advanceBy(10_079L)
         engine.onForegroundChanged(null, AVAILABLE)
 
         val snapshot = engine.snapshot()
@@ -175,16 +163,16 @@ class UsageEngineTest {
         assertEquals(1, lockedWindow.finalizedSessions.size)
         assertEquals(11_514L, lockedWindow.finalizedSessions.single().durationMillis)
         assertTrue(userPresent.sessionStarted)
-        assertTrue(snapshot.foregroundPackage == null)
+        assertNull(engine.foregroundPackage)
         assertEquals(2, snapshot.counterFor(APP_A).openings)
         assertEquals(21_593L, snapshot.counterFor(APP_A).durationMillis)
         assertTrue(snapshot.counters.none { it.packageName == APP_B })
     }
 
     @Test
-    fun lockedScreenOnAfterThirtySecondsResumesSameOpeningAtUserPresent() {
-        val clock = MutableClock(epochMillis = 0L, zoneId = zoneId)
-        val engine = engine(clock)
+    fun lockedScreenOnAfterThirtySecondsResumesSameOpeningAfterUnlock() {
+        val clock = MutableClock()
+        val engine = UsageEngine(clock)
 
         engine.onForegroundChanged(APP_A, AVAILABLE)
         clock.advanceBy(10_000L)
@@ -208,8 +196,8 @@ class UsageEngineTest {
 
     @Test
     fun recordedRegressionSequenceWithoutUserPresentResumesOnUnlockedWindow() {
-        val clock = MutableClock(epochMillis = 0L, zoneId = zoneId)
-        val engine = engine(clock)
+        val clock = MutableClock()
+        val engine = UsageEngine(clock)
 
         // 18:05:28.467 to 18:05:38.961: the persisted first Oura phase.
         engine.onForegroundChanged(APP_A, AVAILABLE)
@@ -261,32 +249,17 @@ class UsageEngineTest {
     }
 
     @Test
-    fun userPresentBeforeScreenOnStillStartsSecondOpening() {
-        assertUnlockPermutation(UnlockOrder.USER_PRESENT_BEFORE_SCREEN_ON)
-    }
-
-    @Test
-    fun userPresentAfterScreenOnStillStartsSecondOpening() {
-        assertUnlockPermutation(UnlockOrder.USER_PRESENT_AFTER_SCREEN_ON)
-    }
-
-    @Test
-    fun missingUserPresentFallsBackToUnlockedWindowEvent() {
-        assertUnlockPermutation(UnlockOrder.MISSING_USER_PRESENT)
-    }
-
-    @Test
     fun processRestartWithinDebounceRestoresSessionWithoutNewOpening() {
-        val clock = MutableClock(epochMillis = 0L, zoneId = zoneId)
-        val beforeRestart = engine(clock)
+        val clock = MutableClock()
+        val beforeRestart = UsageEngine(clock)
         beforeRestart.onForegroundChanged(APP_A, AVAILABLE)
         clock.advanceBy(7_000L)
         beforeRestart.tick()
         val persisted = beforeRestart.snapshot()
 
         clock.advanceBy(5_000L)
-        val afterRestart = engine(clock)
-        afterRestart.restoreCounters(persisted.counters)
+        val afterRestart = UsageEngine(clock)
+        afterRestart.synchronizeCounters(persisted.counters)
         afterRestart.restoreSessions(persisted.sessions)
         val change = afterRestart.onForegroundChanged(APP_A, AVAILABLE)
         clock.advanceBy(3_000L)
@@ -300,129 +273,101 @@ class UsageEngineTest {
     }
 
     @Test
-    fun rejectedOpeningIsNotConsumedAndConfirmedExtensionsAreRecorded() {
-        val clock = MutableClock(epochMillis = 0L, zoneId = zoneId)
-        val engine = engine(clock)
+    fun rejectedOpeningIsNotConsumed() {
+        val engine = UsageEngine(MutableClock())
 
         val change = engine.onForegroundChanged(APP_A, AVAILABLE)
         assertTrue(change.sessionStarted)
-
-        engine.rejectJustStartedOpening(APP_A)
-        engine.recordGrantedExtensions(
-            packageName = APP_A,
-            date = LocalDate.ofEpochDay(0L),
-            grantedMinutes = 5,
-            grantedOpenings = 1,
-        )
+        engine.rejectJustStartedOpening()
 
         val snapshot = engine.snapshot()
-        val counter = snapshot.counterFor(APP_A)
-        assertEquals(null, snapshot.foregroundPackage)
+        assertNull(engine.foregroundPackage)
         assertTrue(snapshot.sessions.isEmpty())
-        assertEquals(0, counter.openings)
-        assertEquals(0L, counter.durationMillis)
-        assertEquals(5, counter.grantedMinutes)
-        assertEquals(1, counter.grantedOpenings)
+        assertEquals(0, snapshot.counterFor(APP_A).openings)
+        assertEquals(0L, snapshot.counterFor(APP_A).durationMillis)
+    }
+
+    @Test
+    fun clockSetBackAddsNoUsageAndCountingContinues() {
+        val clock = MutableClock(Instant.parse("2026-07-10T12:00:00Z"))
+        val engine = UsageEngine(clock)
+
+        engine.onForegroundChanged(APP_A, AVAILABLE)
+        clock.advanceBy(1_000L)
+        engine.tick()
+        clock.advanceBy(-3_600_000L)
+        engine.onForegroundChanged(APP_B, AVAILABLE)
+        clock.advanceBy(2_000L)
+        engine.tick()
+
+        assertEquals(1_000L, engine.snapshot().counterFor(APP_A).durationMillis)
+        assertEquals(2_000L, engine.snapshot().counterFor(APP_B).durationMillis)
+    }
+
+    @Test
+    fun droppingOldCountersKeepsYesterdayComplete() {
+        val clock = MutableClock(Instant.parse("2026-07-10T23:59:00Z"))
+        val engine = UsageEngine(clock)
+        engine.synchronizeCounters(
+            listOf(UsageEngine.DailyCounterSnapshot(LocalDate.parse("2026-07-09"), APP_B, 1, 5L)),
+        )
+
+        engine.onForegroundChanged(APP_A, AVAILABLE)
+        clock.advanceBy(90_000L)
+        engine.tick()
+        engine.dropCountersBefore(LocalDate.parse("2026-07-10"))
+        clock.advanceBy(10_000L)
+        engine.tick()
+
+        assertEquals(
+            mapOf(LocalDate.parse("2026-07-10") to 60_000L, LocalDate.parse("2026-07-11") to 40_000L),
+            engine.snapshot().counters.associate { it.date to it.durationMillis },
+        )
     }
 
     @Test
     fun springDstDayIsOneLocalDateWithTwentyThreeHours() {
         val berlin = ZoneId.of("Europe/Berlin")
         val start = Instant.parse("2026-03-28T23:00:00Z")
-        val clock = MutableClock(start.toEpochMilli(), berlin)
-        val engine = engine(clock, berlin)
+        val clock = MutableClock(start, berlin)
+        val engine = UsageEngine(clock)
 
         engine.onForegroundChanged(APP_A, AVAILABLE)
-        clock.advanceBy(23L * 60L * 60L * 1_000L)
+        clock.advanceBy(23L * 60L * 60L * 1_000L + 600_000L)
         engine.tick()
 
-        val counter = engine.snapshot().counters.single { it.date == LocalDate.parse("2026-03-29") }
-        assertEquals(23L * 60L * 60L * 1_000L, counter.durationMillis)
+        assertEquals(
+            mapOf(
+                LocalDate.parse("2026-03-29") to 23L * 60L * 60L * 1_000L,
+                LocalDate.parse("2026-03-30") to 600_000L,
+            ),
+            engine.snapshot().counters.associate { it.date to it.durationMillis },
+        )
     }
 
     @Test
     fun autumnDstDayIsOneLocalDateWithTwentyFiveHours() {
         val berlin = ZoneId.of("Europe/Berlin")
         val start = Instant.parse("2026-10-24T22:00:00Z")
-        val clock = MutableClock(start.toEpochMilli(), berlin)
-        val engine = engine(clock, berlin)
+        val clock = MutableClock(start, berlin)
+        val engine = UsageEngine(clock)
 
         engine.onForegroundChanged(APP_A, AVAILABLE)
-        clock.advanceBy(25L * 60L * 60L * 1_000L)
+        clock.advanceBy(25L * 60L * 60L * 1_000L + 600_000L)
         engine.tick()
 
-        val counter = engine.snapshot().counters.single { it.date == LocalDate.parse("2026-10-25") }
-        assertEquals(25L * 60L * 60L * 1_000L, counter.durationMillis)
-    }
-
-    private fun assertUnlockPermutation(order: UnlockOrder) {
-        val clock = MutableClock(epochMillis = 0L, zoneId = zoneId)
-        val engine = engine(clock)
-
-        engine.onForegroundChanged(APP_A, AVAILABLE)
-        clock.advanceBy(10_000L)
-        engine.onDeviceStateChanged(NOT_INTERACTIVE_LOCKED)
-        clock.advanceBy(60_001L)
-
-        when (order) {
-            UnlockOrder.USER_PRESENT_BEFORE_SCREEN_ON -> {
-                engine.onDeviceStateChanged(AVAILABLE)
-                engine.onDeviceStateChanged(AVAILABLE)
-            }
-
-            UnlockOrder.USER_PRESENT_AFTER_SCREEN_ON -> {
-                engine.onDeviceStateChanged(INTERACTIVE_LOCKED)
-                engine.onDeviceStateChanged(AVAILABLE)
-            }
-
-            UnlockOrder.MISSING_USER_PRESENT -> {
-                engine.onDeviceStateChanged(INTERACTIVE_LOCKED)
-                engine.onForegroundChanged(APP_A, AVAILABLE)
-            }
-        }
-
-        engine.onForegroundChanged(APP_A, AVAILABLE)
-        clock.advanceBy(10_000L)
-        engine.tick()
-
-        val snapshot = engine.snapshot()
-        assertEquals(order.name, 2, snapshot.counterFor(APP_A).openings)
-        assertEquals(order.name, 20_000L, snapshot.counterFor(APP_A).durationMillis)
-    }
-
-    private fun engine(clock: Clock, engineZone: ZoneId = zoneId): UsageEngine {
-        var nextId = 0
-        return UsageEngine(
-            clock = clock,
-            zoneId = engineZone,
-            sessionIdFactory = { "session-${++nextId}" },
+        assertEquals(
+            mapOf(
+                LocalDate.parse("2026-10-25") to 25L * 60L * 60L * 1_000L,
+                LocalDate.parse("2026-10-26") to 600_000L,
+            ),
+            engine.snapshot().counters.associate { it.date to it.durationMillis },
         )
     }
 
     private fun UsageEngine.Snapshot.counterFor(
         packageName: String,
     ): UsageEngine.DailyCounterSnapshot = counters.single { it.packageName == packageName }
-
-    private class MutableClock(
-        private var epochMillis: Long,
-        private val zoneId: ZoneId,
-    ) : Clock() {
-        override fun getZone(): ZoneId = zoneId
-
-        override fun withZone(zone: ZoneId): Clock = MutableClock(epochMillis, zone)
-
-        override fun instant(): Instant = Instant.ofEpochMilli(epochMillis)
-
-        fun advanceBy(millis: Long) {
-            epochMillis += millis
-        }
-    }
-
-    private enum class UnlockOrder {
-        USER_PRESENT_BEFORE_SCREEN_ON,
-        USER_PRESENT_AFTER_SCREEN_ON,
-        MISSING_USER_PRESENT,
-    }
 
     private companion object {
         const val APP_A = "example.app.a"

@@ -1,62 +1,34 @@
 package de.kilian.applimit.service
 
-/** Pure decision policy for correcting stale foreground state from accessibility windows. */
-object ForegroundReconciliationPolicy {
-    enum class CandidateAction {
-        TRACK,
-        CLEAR,
-        IGNORE,
-    }
+import de.kilian.applimit.service.ForegroundPackageClassifier.Action
 
+/** Corrects a stale foreground app from the list of accessibility windows. */
+object ForegroundReconciliationPolicy {
     data class Candidate(
         val packageName: String?,
-        val className: String?,
-        val action: CandidateAction,
+        val action: Action,
         val reason: String,
     )
 
-    enum class Action {
-        KEEP,
-        TRACK,
-        CLEAR,
-    }
-
-    data class Resolution(
-        val action: Action,
+    data class Correction(
+        /** The app to track from now on, or null to clear the foreground. */
         val packageName: String?,
         val observedPackage: String?,
         val reason: String,
-    )
+    ) {
+        /** Label in the raw-event log. */
+        val action: String get() = if (packageName == null) "CLEAR" else "TRACK"
+    }
 
     /**
-     * Candidates are ordered from the authoritative top window downwards. Ignored overlays do
-     * not prove that the tracked app left the foreground, so the first decisive window below
-     * them wins. With no decisive window, the current state is retained.
+     * Candidates are ordered from the active top window downwards. Ignored overlays do not
+     * prove that the tracked app left the foreground, so the first decisive window below them
+     * wins. Returns null if the current app stays in the foreground.
      */
-    fun resolve(
-        currentPackage: String?,
-        candidates: List<Candidate>,
-    ): Resolution {
-        val decisive = candidates.firstOrNull { it.action != CandidateAction.IGNORE }
-            ?: return Resolution(Action.KEEP, currentPackage, null, "NO_DECISIVE_WINDOW")
-
-        return when (decisive.action) {
-            CandidateAction.TRACK -> {
-                val observed = decisive.packageName
-                if (observed == null || observed == currentPackage) {
-                    Resolution(Action.KEEP, currentPackage, observed, decisive.reason)
-                } else {
-                    Resolution(Action.TRACK, observed, observed, decisive.reason)
-                }
-            }
-
-            CandidateAction.CLEAR -> if (currentPackage == null) {
-                Resolution(Action.KEEP, null, decisive.packageName, decisive.reason)
-            } else {
-                Resolution(Action.CLEAR, null, decisive.packageName, decisive.reason)
-            }
-
-            CandidateAction.IGNORE -> error("Ignored candidates cannot be decisive")
-        }
+    fun resolve(currentPackage: String, candidates: List<Candidate>): Correction? {
+        val decisive = candidates.firstOrNull { it.action != Action.IGNORE_OVERLAY } ?: return null
+        val tracked = decisive.packageName.takeIf { decisive.action == Action.TRACK }
+        if (tracked == currentPackage) return null
+        return Correction(tracked, decisive.packageName, decisive.reason)
     }
 }

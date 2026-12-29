@@ -7,6 +7,9 @@ import de.kilian.applimit.data.config.LimitRuleType
 import de.kilian.applimit.data.config.LimitTarget
 import de.kilian.applimit.data.config.MonitoredApp
 import de.kilian.applimit.data.config.UsagePlan
+import de.kilian.applimit.data.usage.DailyCounterEntity
+import de.kilian.applimit.data.usage.DailyLimitGrantEntity
+import de.kilian.applimit.data.usage.FrictionEventEntity
 import java.time.DayOfWeek
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
@@ -18,15 +21,12 @@ class DashboardAggregatorTest {
 
     @Test
     fun `day without data still includes monitored targets and active limits`() {
-        val summary = DashboardAggregator.aggregateDay(
-            date = monday,
-            configuration = configuration(),
-            usage = emptyList(),
-        )
+        val summary = day()
 
         assertEquals("Jeden Tag", summary.activePlanName)
-        assertEquals(listOf("Social", "Alpha", "Beta"), summary.monitoredTargets.map { it.label })
-        val alpha = summary.monitoredTargets.single { it.label == "Alpha" }
+        assertEquals(listOf("Social"), summary.groups.map { it.label })
+        assertEquals(listOf("Alpha", "Beta"), summary.apps.map { it.label })
+        val alpha = summary.apps.single { it.label == "Alpha" }
         assertEquals(0, alpha.openings)
         assertEquals(0L, alpha.durationMillis)
         assertEquals(10, alpha.openingLimit)
@@ -36,13 +36,11 @@ class DashboardAggregatorTest {
 
     @Test
     fun `app without limit keeps usage but reports no configured limit`() {
-        val summary = DashboardAggregator.aggregateDay(
-            date = monday,
-            configuration = configuration(),
-            usage = listOf(DailyUsageRecord(monday, BETA, 3, 90_000L)),
+        val summary = day(
+            counters = listOf(counter(monday, BETA, 3, 90_000L)),
         )
 
-        val beta = summary.monitoredTargets.single { it.label == "Beta" }
+        val beta = summary.apps.single { it.label == "Beta" }
         assertEquals(3, beta.openings)
         assertEquals(90_000L, beta.durationMillis)
         assertNull(beta.openingLimit)
@@ -51,37 +49,35 @@ class DashboardAggregatorTest {
 
     @Test
     fun `group aggregation sums members and applies group grant once`() {
-        val groupKey = DashboardTargetKey(DashboardTargetType.GROUP, "1")
-        val summary = DashboardAggregator.aggregateDay(
-            date = monday,
-            configuration = configuration(),
-            usage = listOf(
-                DailyUsageRecord(monday, ALPHA, 2, 120_000L),
-                DailyUsageRecord(monday, BETA, 4, 240_000L),
+        val summary = day(
+            counters = listOf(
+                counter(monday, ALPHA, 2, 120_000L),
+                counter(monday, BETA, 4, 240_000L),
             ),
-            grants = listOf(DailyGrantRecord(monday, groupKey, 0, 5)),
+            grants = listOf(DailyLimitGrantEntity(monday.toString(), "GROUP", "1", 0, 5)),
             frictionEvents = listOf(
-                DashboardFrictionRecord(monday, BETA, "GROUP", "1"),
+                FrictionEventEntity("event", monday.toString(), 0L, BETA, "GROUP", "1", "MINUTES", 0, 5),
             ),
         )
 
-        val group = summary.monitoredTargets.single { it.target == groupKey }
+        val group = summary.groups.single()
         assertEquals(6, group.openings)
         assertEquals(360_000L, group.durationMillis)
         assertEquals(15, group.minuteLimit)
         assertEquals(5, group.grantedMinutes)
         assertEquals(1, group.frictionPassages)
         assertEquals(1, group.limitHits)
+        val beta = summary.apps.single { it.label == "Beta" }
+        assertEquals(1, beta.frictionPassages)
+        assertEquals(0, beta.limitHits)
     }
 
     @Test
     fun `unmonitored tracked apps are sorted by duration`() {
-        val summary = DashboardAggregator.aggregateDay(
-            date = monday,
-            configuration = configuration(),
-            usage = listOf(
-                DailyUsageRecord(monday, "other.short", 7, 10_000L),
-                DailyUsageRecord(monday, "other.long", 1, 70_000L),
+        val summary = day(
+            counters = listOf(
+                counter(monday, "other.short", 7, 10_000L),
+                counter(monday, "other.long", 1, 70_000L),
             ),
             trackedLabels = mapOf("other.long" to "Long App"),
         )
@@ -96,17 +92,17 @@ class DashboardAggregatorTest {
     @Test
     fun `week aggregation fills empty days and supports group selection`() {
         val usage = listOf(
-            DailyUsageRecord(monday, ALPHA, 2, 60_000L),
-            DailyUsageRecord(monday, BETA, 3, 120_000L),
-            DailyUsageRecord(monday.plusDays(6), ALPHA, 4, 300_000L),
-            DailyUsageRecord(monday.plusDays(6), "outside", 99, 999_000L),
+            counter(monday, ALPHA, 2, 60_000L),
+            counter(monday, BETA, 3, 120_000L),
+            counter(monday.plusDays(6), ALPHA, 4, 300_000L),
+            counter(monday.plusDays(6), "outside", 99, 999_000L),
         )
 
         val summary = DashboardAggregator.aggregateWeek(
             endDate = monday.plusDays(6),
             configuration = configuration(),
-            usage = usage,
-            target = DashboardTargetKey(DashboardTargetType.GROUP, "1"),
+            counters = usage,
+            target = LimitTarget.Group(1L),
         )
 
         assertEquals(7, summary.days.size)
@@ -115,20 +111,35 @@ class DashboardAggregatorTest {
         assertEquals(4, summary.days.last().openings)
         assertEquals(9, summary.totalOpenings)
         assertEquals(480_000L, summary.totalDurationMillis)
-        assertEquals(4, summary.openingsChangeFromPreviousDay)
-        assertEquals(300_000L, summary.durationChangeFromPreviousDayMillis)
     }
+
+    private fun day(
+        counters: List<DailyCounterEntity> = emptyList(),
+        grants: List<DailyLimitGrantEntity> = emptyList(),
+        frictionEvents: List<FrictionEventEntity> = emptyList(),
+        trackedLabels: Map<String, String> = emptyMap(),
+    ) = DashboardAggregator.aggregateDay(
+        monday,
+        configuration(),
+        counters,
+        grants,
+        frictionEvents,
+        trackedLabels,
+    )
+
+    private fun counter(date: LocalDate, packageName: String, openings: Int, durationMillis: Long) =
+        DailyCounterEntity(date.toString(), packageName, openings, durationMillis)
 
     private fun configuration() = ConfigurationSnapshot(
         apps = listOf(
-            MonitoredApp(ALPHA, "Alpha", null, 1L),
-            MonitoredApp(BETA, "Beta", null, 1L),
+            MonitoredApp(ALPHA, "Alpha", 1L),
+            MonitoredApp(BETA, "Beta", 1L),
         ),
         groups = listOf(AppGroup(1L, "Social")),
         plans = listOf(UsagePlan(10L, "Jeden Tag", DayOfWeek.entries.toSet())),
         limitRules = listOf(
-            LimitRule(100L, 10L, LimitTarget.App(ALPHA), LimitRuleType.OPENINGS, 10, null),
-            LimitRule(101L, 10L, LimitTarget.Group(1L), LimitRuleType.MINUTES, 15, null),
+            LimitRule(10L, LimitTarget.App(ALPHA), LimitRuleType.OPENINGS, 10),
+            LimitRule(10L, LimitTarget.Group(1L), LimitRuleType.MINUTES, 15),
         ),
     )
 

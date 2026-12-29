@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,27 +47,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kilian.applimit.data.config.ConfigurationSnapshot
+import de.kilian.applimit.data.config.LimitTarget
 import de.kilian.applimit.data.usage.DailyCounterEntity
-import de.kilian.applimit.data.usage.DailyLimitGrantEntity
 import de.kilian.applimit.data.usage.FrictionEventEntity
 import de.kilian.applimit.data.usage.UsageRepository
-import de.kilian.applimit.domain.DailyGrantRecord
-import de.kilian.applimit.domain.DailyUsageRecord
 import de.kilian.applimit.domain.DashboardAggregator
 import de.kilian.applimit.domain.DashboardDaySummary
-import de.kilian.applimit.domain.DashboardFrictionRecord
-import de.kilian.applimit.domain.DashboardTargetKey
 import de.kilian.applimit.domain.DashboardTargetSummary
-import de.kilian.applimit.domain.DashboardTargetType
 import de.kilian.applimit.domain.WeeklyDashboardSummary
+import de.kilian.applimit.ui.config.InfoCard
+import de.kilian.applimit.ui.config.ScreenHeader
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -85,12 +85,12 @@ fun DashboardHost(
     knownAppLabels: Map<String, String>,
     modifier: Modifier = Modifier,
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val repository = remember(context) { UsageRepository.get(context.applicationContext) }
+    val context = LocalContext.current
+    val repository = remember(context) { UsageRepository(context) }
     var today by remember { mutableStateOf(LocalDate.now()) }
-    var selectedDateText by rememberSaveable { mutableStateOf(today.toString()) }
-    val selectedDate = runCatching { LocalDate.parse(selectedDateText) }.getOrDefault(today)
-        .coerceAtMost(today)
+    // Null follows the current day across midnight.
+    var pickedDate by rememberSaveable { mutableStateOf<LocalDate?>(null) }
+    val selectedDate = pickedDate ?: today
     var historyDays by rememberSaveable { mutableIntStateOf(90) }
 
     LaunchedEffect(Unit) {
@@ -119,9 +119,9 @@ fun DashboardHost(
         DashboardAggregator.aggregateDay(
             date = selectedDate,
             configuration = configuration,
-            usage = dayData.counters.map(DailyCounterEntity::toUsageRecord),
-            grants = dayData.targetGrants.mapNotNull(DailyLimitGrantEntity::toGrantRecord),
-            frictionEvents = dayData.frictionEvents.map(FrictionEventEntity::toDashboardRecord),
+            counters = dayData.counters,
+            grants = dayData.targetGrants,
+            frictionEvents = dayData.frictionEvents,
             trackedLabels = labels,
         )
     }
@@ -129,24 +129,23 @@ fun DashboardHost(
     DashboardScreen(
         daySummary = daySummary,
         configuration = configuration,
-        weekCounters = weekCounters.map(DailyCounterEntity::toUsageRecord),
+        weekCounters = weekCounters,
         frictionHistory = frictionHistory,
         knownAppLabels = labels,
         today = today,
         selectedDate = selectedDate,
         historyDays = historyDays,
-        onSelectDate = { selectedDateText = it.toString() },
+        onSelectDate = { date -> pickedDate = date.takeIf { it < today } },
         onLoadOlderHistory = { historyDays += 90 },
         modifier = modifier,
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DashboardScreen(
     daySummary: DashboardDaySummary,
     configuration: ConfigurationSnapshot,
-    weekCounters: List<DailyUsageRecord>,
+    weekCounters: List<DailyCounterEntity>,
     frictionHistory: List<FrictionEventEntity>,
     knownAppLabels: Map<String, String>,
     today: LocalDate,
@@ -156,21 +155,17 @@ private fun DashboardScreen(
     onLoadOlderHistory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var sectionName by rememberSaveable { mutableStateOf(DashboardSection.DAY.name) }
-    val section = DashboardSection.entries.firstOrNull { it.name == sectionName }
-        ?: DashboardSection.DAY
-    var selectedWeekTarget by rememberSaveable { mutableStateOf(TOTAL_TARGET) }
-    val weekTargets = remember(configuration) { configuration.dashboardTargets() }
-    LaunchedEffect(weekTargets, selectedWeekTarget) {
-        if (selectedWeekTarget != TOTAL_TARGET &&
-            weekTargets.none { it.first == selectedWeekTarget }
-        ) {
-            selectedWeekTarget = TOTAL_TARGET
-        }
+    var section by rememberSaveable { mutableStateOf(DashboardSection.DAY) }
+    // Storage key of the target, or null for all apps together.
+    var selectedWeekKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val weekTargets = remember(configuration) {
+        configuration.groups.map { LimitTarget.Group(it.id) }
+            .filter { configuration.packagesOf(it).isNotEmpty() } +
+            configuration.apps.map { LimitTarget.App(it.packageName) }
     }
-    val targetKey = weekTargets.firstOrNull { it.first == selectedWeekTarget }?.second
-    val weekSummary = remember(today, configuration, weekCounters, targetKey) {
-        DashboardAggregator.aggregateWeek(today, configuration, weekCounters, targetKey)
+    val weekTarget = weekTargets.firstOrNull { it.storageKey == selectedWeekKey }
+    val weekSummary = remember(today, configuration, weekCounters, weekTarget) {
+        DashboardAggregator.aggregateWeek(today, configuration, weekCounters, weekTarget)
     }
 
     LazyColumn(
@@ -179,16 +174,9 @@ private fun DashboardScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Text(
-                text = "Dashboard",
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Nutzung, Öffnungen, Limits und Friction im Zeitverlauf.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            ScreenHeader(
+                title = "Dashboard",
+                subtitle = "Nutzung, Öffnungen, Limits und Friction im Zeitverlauf.",
             )
             Spacer(Modifier.height(16.dp))
             Row(
@@ -198,7 +186,7 @@ private fun DashboardScreen(
                 DashboardSection.entries.forEach { item ->
                     FilterChip(
                         selected = item == section,
-                        onClick = { sectionName = item.name },
+                        onClick = { section = item },
                         label = { Text(item.label) },
                     )
                 }
@@ -215,10 +203,10 @@ private fun DashboardScreen(
 
             DashboardSection.WEEK -> weekContent(
                 summary = weekSummary,
-                targetOptions = listOf(TOTAL_TARGET to null) + weekTargets,
+                targets = weekTargets,
                 configuration = configuration,
-                selectedTarget = selectedWeekTarget,
-                onSelectTarget = { selectedWeekTarget = it },
+                selectedTarget = weekTarget,
+                onSelectTarget = { selectedWeekKey = it?.storageKey },
             )
 
             DashboardSection.FRICTION -> frictionContent(
@@ -232,7 +220,7 @@ private fun DashboardScreen(
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.dayContent(
+private fun LazyListScope.dayContent(
     summary: DashboardDaySummary,
     today: LocalDate,
     selectedDate: LocalDate,
@@ -251,29 +239,34 @@ private fun androidx.compose.foundation.lazy.LazyListScope.dayContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 8.dp),
         )
+        if (selectedDate < today) {
+            Text(
+                text = "Verglichen mit deinen heutigen Limits, Plänen und Gruppen.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 
-    val groups = summary.monitoredTargets.filter { it.target.type == DashboardTargetType.GROUP }
-    val apps = summary.monitoredTargets.filter { it.target.type == DashboardTargetType.APP }
-    if (groups.isNotEmpty()) {
+    if (summary.groups.isNotEmpty()) {
         item { DashboardSectionHeader("Gruppen") }
-        items(groups, key = { "group:${it.target.id}" }) { TargetDayCard(it) }
+        items(summary.groups, key = { it.target.storageKey }) { TargetDayCard(it) }
     }
     item { DashboardSectionHeader("Überwachte Apps") }
-    if (apps.isEmpty()) {
-        item { EmptyCard("Noch keine Apps überwacht.") }
+    if (summary.apps.isEmpty()) {
+        item { InfoCard("Noch keine Apps überwacht.") }
     } else {
-        items(apps, key = { "app:${it.target.id}" }) { TargetDayCard(it) }
+        items(summary.apps, key = { it.target.storageKey }) { TargetDayCard(it) }
     }
     item { UnmonitoredSection(summary) }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.weekContent(
+private fun LazyListScope.weekContent(
     summary: WeeklyDashboardSummary,
-    targetOptions: List<Pair<String, DashboardTargetKey?>>,
+    targets: List<LimitTarget>,
     configuration: ConfigurationSnapshot,
-    selectedTarget: String,
-    onSelectTarget: (String) -> Unit,
+    selectedTarget: LimitTarget?,
+    onSelectTarget: (LimitTarget?) -> Unit,
 ) {
     item {
         Text(
@@ -283,11 +276,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.weekContent(
         )
         Spacer(Modifier.height(10.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(targetOptions, key = { it.first }) { (storageKey, key) ->
+            items(listOf(null) + targets, key = { it?.storageKey ?: "TOTAL" }) { target ->
                 FilterChip(
-                    selected = storageKey == selectedTarget,
-                    onClick = { onSelectTarget(storageKey) },
-                    label = { Text(key?.displayLabel(configuration) ?: "Gesamt") },
+                    selected = target == selectedTarget,
+                    onClick = { onSelectTarget(target) },
+                    label = { Text(target?.let(configuration::labelOf) ?: "Gesamt") },
                 )
             }
         }
@@ -315,7 +308,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.weekContent(
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.frictionContent(
+private fun LazyListScope.frictionContent(
     events: List<FrictionEventEntity>,
     configuration: ConfigurationSnapshot,
     knownAppLabels: Map<String, String>,
@@ -336,7 +329,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.frictionContent(
         )
     }
     if (events.isEmpty()) {
-        item { EmptyCard("In diesem Zeitraum wurden keine Friction-Durchgänge bestätigt.") }
+        item { InfoCard("In diesem Zeitraum wurden keine Friction-Durchgänge bestätigt.") }
     } else {
         items(events, key = FrictionEventEntity::id) { event ->
             FrictionEventCard(event, configuration, knownAppLabels)
@@ -439,9 +432,9 @@ private fun TargetDayCard(summary: DashboardTargetSummary) {
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    if (summary.target.type == DashboardTargetType.GROUP) {
+                    if (summary.target is LimitTarget.Group) {
                         Text(
-                            text = "Gruppe · ${summary.memberPackages.size} Apps",
+                            text = "Gruppe · ${summary.memberCount} ${if (summary.memberCount == 1) "App" else "Apps"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -524,7 +517,7 @@ private fun MetricProgress(
             )
             if (grant > 0) {
                 Text(
-                    text = "Basis $baseLimit $unit + $grant $unit Extension",
+                    text = "Basis $baseLimit $unit + $grant $unit Verlängerung",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
@@ -604,11 +597,6 @@ private fun WeeklySummaryCard(summary: WeeklyDashboardSummary) {
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
-            Text(
-                "Zum Vortag: ${formatSignedDuration(summary.durationChangeFromPreviousDayMillis)} · " +
-                    "${formatSigned(summary.openingsChangeFromPreviousDay)} Öffnungen",
-                style = MaterialTheme.typography.bodyMedium,
-            )
         }
     }
 }
@@ -621,7 +609,7 @@ private fun BarChartCard(
     valueLabel: (Float) -> String,
     color: Color,
 ) {
-    val max = values.maxOrNull()?.coerceAtLeast(1f) ?: 1f
+    val max = values.max()
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         shape = RoundedCornerShape(20.dp),
@@ -664,7 +652,7 @@ private fun BarChartCard(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .fillMaxHeight((value / max).coerceIn(0.04f, 1f))
+                                        .fillMaxHeight((value / max).coerceAtLeast(0.04f))
                                         .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
                                         .background(color)
                                         .semantics {
@@ -731,83 +719,16 @@ private fun DashboardSectionHeader(title: String) {
     }
 }
 
-@Composable
-private fun EmptyCard(message: String) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Text(
-            message,
-            modifier = Modifier.padding(16.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+private fun FrictionEventEntity.targetLabel(configuration: ConfigurationSnapshot): String {
+    if (targetType == FrictionEventEntity.MULTIPLE) return "mehrere Limits"
+    return LimitTarget.fromStorage(targetType, targetId)?.let(configuration::labelOf)
+        ?: if (targetType == "GROUP") "Gelöschte Gruppe" else targetId
 }
 
-private fun ConfigurationSnapshot.dashboardTargets(): List<Pair<String, DashboardTargetKey>> =
-    buildList {
-        groups.filter { group -> apps.any { it.groupId == group.id } }
-            .sortedBy { it.name.lowercase() }
-            .forEach { group ->
-                val key = DashboardTargetKey(DashboardTargetType.GROUP, group.id.toString())
-                add(key.storageKey() to key)
-            }
-        apps.sortedBy { it.label.lowercase() }.forEach { app ->
-            val key = DashboardTargetKey(DashboardTargetType.APP, app.packageName)
-            add(key.storageKey() to key)
-        }
-    }
-
-private fun DashboardTargetKey.storageKey(): String = "${type.name}:$id"
-private fun DashboardTargetKey.displayLabel(configuration: ConfigurationSnapshot): String = when (type) {
-    DashboardTargetType.APP -> configuration.apps.firstOrNull { it.packageName == id }?.label ?: id
-    DashboardTargetType.GROUP -> id.toLongOrNull()?.let { groupId ->
-        configuration.groups.firstOrNull { it.id == groupId }?.name
-    } ?: "Gruppe $id"
-}
-
-private fun DailyCounterEntity.toUsageRecord() = DailyUsageRecord(
-    date = LocalDate.parse(date),
-    packageName = packageName,
-    openings = openings,
-    durationMillis = durationMillis,
-)
-
-private fun DailyLimitGrantEntity.toGrantRecord(): DailyGrantRecord? {
-    val type = runCatching { DashboardTargetType.valueOf(targetType) }.getOrNull() ?: return null
-    return DailyGrantRecord(
-        date = LocalDate.parse(date),
-        target = DashboardTargetKey(type, targetId),
-        grantedOpenings = grantedOpenings,
-        grantedMinutes = grantedMinutes,
-    )
-}
-
-private fun FrictionEventEntity.toDashboardRecord() = DashboardFrictionRecord(
-    date = LocalDate.parse(date),
-    triggeringPackageName = triggeringPackageName,
-    targetType = targetType,
-    targetId = targetId,
-)
-
-private fun FrictionEventEntity.targetLabel(configuration: ConfigurationSnapshot): String = when (targetType) {
-    "APP" -> configuration.apps.firstOrNull { it.packageName == targetId }?.label ?: targetId
-    "GROUP" -> targetId.toLongOrNull()?.let { id ->
-        configuration.groups.firstOrNull { it.id == id }?.name
-    } ?: "Gruppe $targetId"
-    else -> "mehrere Limits"
-}
-
-private fun FrictionEventEntity.extensionLabel(): String {
-    val variant = when {
-        grantedMinutes == 1 || grantedOpenings == 1 -> "SMALL"
-        grantedMinutes == 5 || grantedOpenings == 3 -> "LARGE"
-        else -> "EXTENSION"
-    }
-    val amounts = buildList {
-        if (grantedMinutes > 0) add("+$grantedMinutes Min")
-        if (grantedOpenings > 0) add("+$grantedOpenings Öffn.")
-    }.joinToString(" · ")
-    return "$variant · $amounts"
-}
+private fun FrictionEventEntity.extensionLabel(): String = listOfNotNull(
+    "+$grantedMinutes Min".takeIf { grantedMinutes > 0 },
+    "+$grantedOpenings Öffn.".takeIf { grantedOpenings > 0 },
+).joinToString(" · ")
 
 private fun String.ruleLabel(): String = when (this) {
     "OPENINGS" -> "Öffnungslimit"
@@ -816,7 +737,7 @@ private fun String.ruleLabel(): String = when (this) {
 }
 
 private fun formatDuration(millis: Long): String {
-    val totalSeconds = millis.coerceAtLeast(0L) / 1_000L
+    val totalSeconds = millis / 1_000L
     val hours = totalSeconds / 3_600L
     val minutes = totalSeconds % 3_600L / 60L
     val seconds = totalSeconds % 60L
@@ -827,17 +748,12 @@ private fun formatDuration(millis: Long): String {
     }
 }
 
-private fun formatSignedDuration(millis: Long): String =
-    (if (millis >= 0L) "+" else "−") + formatDuration(kotlin.math.abs(millis))
-
-private fun formatSigned(value: Int): String = if (value >= 0) "+$value" else "−${-value}"
-
 private fun formatDate(date: LocalDate): String = date.format(
     DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.GERMANY),
 )
 
 private fun formatTimestamp(epochMillis: Long): String = Instant.ofEpochMilli(epochMillis)
-    .atZone(java.time.ZoneId.systemDefault())
+    .atZone(ZoneId.systemDefault())
     .format(DateTimeFormatter.ofPattern("dd.MM. · HH:mm", Locale.GERMANY))
 
 private fun formatWeekday(date: LocalDate): String = date.format(
@@ -847,5 +763,3 @@ private fun formatWeekday(date: LocalDate): String = date.format(
 private fun formatShortDate(date: LocalDate): String = date.format(
     DateTimeFormatter.ofPattern("dd.MM.", Locale.GERMANY),
 )
-
-private const val TOTAL_TARGET = "TOTAL"

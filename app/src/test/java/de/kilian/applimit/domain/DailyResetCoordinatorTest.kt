@@ -1,6 +1,5 @@
 package de.kilian.applimit.domain
 
-import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
 import org.junit.Assert.assertFalse
@@ -47,13 +46,8 @@ class DailyResetCoordinatorTest {
         val switched = coordinator.poll() // 10 July in New York
         assertTrue(switched.zoneChanged)
         assertTrue(switched.dateChanged)
-        assertFalse(coordinator.poll().changed)
-    }
-
-    private class MutableClock(var instant: Instant) : Clock() {
-        override fun getZone(): ZoneId = ZoneId.of("UTC")
-        override fun withZone(zone: ZoneId): Clock = this
-        override fun instant(): Instant = instant
+        assertFalse(coordinator.poll().zoneChanged)
+        assertFalse(coordinator.poll().dateChanged)
     }
 
     private companion object {

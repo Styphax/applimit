@@ -9,15 +9,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import de.kilian.applimit.data.config.ConfigRepository
-import de.kilian.applimit.data.config.ConfigurationSnapshot
-import de.kilian.applimit.data.config.LimitRuleInput
-import de.kilian.applimit.data.config.LimitRuleType
 import de.kilian.applimit.ui.dashboard.DashboardHost
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ConfigurationHost(
@@ -25,31 +26,31 @@ fun ConfigurationHost(
     onOpenDetectionDebug: () -> Unit,
 ) {
     val context = LocalContext.current
-    val repository = remember(context) { ConfigRepository.get(context.applicationContext) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val repository = remember(context) { ConfigRepository(context) }
     val snapshot by remember(repository) { repository.observeConfiguration() }
-        .collectAsStateWithLifecycle(initialValue = ConfigurationSnapshot())
+        .collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
-    val writeMutex = remember { Mutex() }
-    var launcherApps by remember { mutableStateOf<List<LauncherAppUi>>(emptyList()) }
-    var launcherAppsLoading by remember { mutableStateOf(true) }
+    var launcherApps by remember { mutableStateOf<List<LauncherAppUi>?>(null) }
     var launcherAppsError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(context) {
-        launcherAppsLoading = true
-        launcherAppsError = null
-        runCatching { loadLauncherApps(context.applicationContext) }
-            .onSuccess { launcherApps = it }
-            .onFailure {
+    LaunchedEffect(context, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                launcherApps = loadLauncherApps(context)
+                launcherAppsError = null
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (_: Exception) {
                 launcherAppsError = "Launcher-Apps konnten nicht geladen werden."
             }
-        launcherAppsLoading = false
+        }
     }
 
     fun persist(change: suspend () -> Unit) {
         scope.launch {
-            runCatching {
-                writeMutex.withLock { change() }
-            }.onFailure { throwable ->
+            // A write that has started also finishes when the screen goes away.
+            runCatching { withContext(NonCancellable) { change() } }.onFailure { throwable ->
                 Toast.makeText(
                     context,
                     "Änderung konnte nicht gespeichert werden: ${throwable.message ?: "unbekannter Fehler"}",
@@ -59,13 +60,19 @@ fun ConfigurationHost(
         }
     }
 
+    // Wait for Room, or the screens would briefly show an empty configuration.
+    val configuration = snapshot ?: return
+
     AppLimitMainScreen(
-        state = snapshot,
-        launcherApps = launcherApps,
-        launcherAppsLoading = launcherAppsLoading,
+        state = configuration,
+        launcherApps = launcherApps.orEmpty(),
+        launcherAppsLoading = launcherApps == null && launcherAppsError == null,
         launcherAppsError = launcherAppsError,
         actions = ConfigurationUiActions(
-            replaceMonitoredApps = { apps -> persist { repository.replaceMonitoredApps(apps) } },
+            startMonitoring = { packageName, label ->
+                persist { repository.startMonitoring(packageName, label) }
+            },
+            stopMonitoring = { packageName -> persist { repository.stopMonitoring(packageName) } },
             createGroup = { name -> persist { repository.createGroup(name) } },
             renameGroup = { id, name -> persist { repository.renameGroup(id, name) } },
             deleteGroup = { id -> persist { repository.deleteGroup(id) } },
@@ -73,49 +80,14 @@ fun ConfigurationHost(
                 persist { repository.assignAppToGroup(packageName, groupId) }
             },
             replacePlans = { plans -> persist { repository.replacePlans(plans) } },
-            saveTargetLimits = { planId, target, desiredLimits ->
-                persist {
-                    val desiredRules = buildList {
-                        desiredLimits.openingsPerDay?.let { openings ->
-                            add(
-                                LimitRuleInput(
-                                    planId = planId,
-                                    target = target,
-                                    type = LimitRuleType.OPENINGS,
-                                    value = openings,
-                                ),
-                            )
-                        }
-                        desiredLimits.minutesPerDay?.let { minutes ->
-                            add(
-                                LimitRuleInput(
-                                    planId = planId,
-                                    target = target,
-                                    type = LimitRuleType.MINUTES,
-                                    value = minutes,
-                                ),
-                            )
-                        }
-                        desiredLimits.allowedTimeWindow?.let { window ->
-                            add(
-                                LimitRuleInput(
-                                    planId = planId,
-                                    target = target,
-                                    type = LimitRuleType.TIME_WINDOW,
-                                    value = window.startMinute,
-                                    endMinute = window.endMinute,
-                                ),
-                            )
-                        }
-                    }
-                    repository.replaceTargetLimitRules(planId, target, desiredRules)
-                }
+            replaceLimitRules = { planId, target, rules ->
+                persist { repository.replaceLimitRules(planId, target, rules) }
             },
         ),
         dashboardContent = { modifier ->
             DashboardHost(
-                configuration = snapshot,
-                knownAppLabels = launcherApps.associate { it.packageName to it.label },
+                configuration = configuration,
+                knownAppLabels = launcherApps.orEmpty().associate { it.packageName to it.label },
                 modifier = modifier,
             )
         },

@@ -2,19 +2,19 @@ package de.kilian.applimit.data.config
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
-import androidx.room.Upsert
 
 @Dao
 interface ConfigDao {
-    @Query("SELECT * FROM monitored_apps")
+    @Query("SELECT * FROM monitored_apps ORDER BY label COLLATE NOCASE, packageName")
     suspend fun getMonitoredApps(): List<MonitoredAppEntity>
 
-    @Query("SELECT * FROM app_groups")
+    @Query("SELECT * FROM app_groups ORDER BY name COLLATE NOCASE, id")
     suspend fun getGroups(): List<AppGroupEntity>
 
-    @Query("SELECT * FROM plans")
+    @Query("SELECT * FROM plans ORDER BY id")
     suspend fun getPlans(): List<PlanEntity>
 
     @Query("SELECT * FROM limit_rules")
@@ -26,17 +26,15 @@ interface ConfigDao {
     @Query("SELECT EXISTS(SELECT 1 FROM app_groups WHERE id = :groupId)")
     suspend fun groupExists(groupId: Long): Boolean
 
-    @Query("SELECT EXISTS(SELECT 1 FROM plans WHERE id = :planId)")
-    suspend fun planExists(planId: Long): Boolean
-
-    @Upsert
-    suspend fun upsertMonitoredApps(apps: List<MonitoredAppEntity>)
+    /** Keeps the group of an app that is already monitored. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMonitoredApp(app: MonitoredAppEntity)
 
     @Query("DELETE FROM monitored_apps WHERE packageName = :packageName")
     suspend fun deleteMonitoredApp(packageName: String)
 
     @Insert
-    suspend fun insertGroup(group: AppGroupEntity): Long
+    suspend fun insertGroup(group: AppGroupEntity)
 
     @Query("UPDATE app_groups SET name = :name WHERE id = :groupId")
     suspend fun updateGroupName(groupId: Long, name: String): Int
@@ -48,52 +46,24 @@ interface ConfigDao {
     suspend fun updateAppGroup(packageName: String, groupId: Long?): Int
 
     @Insert
-    suspend fun insertPlan(plan: PlanEntity): Long
+    suspend fun insertPlan(plan: PlanEntity)
 
     @Update
-    suspend fun updatePlan(plan: PlanEntity): Int
+    suspend fun updatePlan(plan: PlanEntity)
 
     @Query("DELETE FROM plans WHERE id = :planId")
-    suspend fun deletePlan(planId: Long): Int
-
-    @Query(
-        """
-        SELECT * FROM limit_rules
-        WHERE planId = :planId
-          AND targetType = :targetType
-          AND targetId = :targetId
-        """,
-    )
-    suspend fun getLimitRulesForTarget(
-        planId: Long,
-        targetType: String,
-        targetId: String,
-    ): List<LimitRuleEntity>
-
-    @Query(
-        """
-        SELECT * FROM limit_rules
-        WHERE planId = :planId
-          AND targetType = :targetType
-          AND targetId = :targetId
-          AND ruleType = :ruleType
-        """,
-    )
-    suspend fun getLimitRule(
-        planId: Long,
-        targetType: String,
-        targetId: String,
-        ruleType: String,
-    ): LimitRuleEntity?
+    suspend fun deletePlan(planId: Long)
 
     @Insert
-    suspend fun insertLimitRule(rule: LimitRuleEntity): Long
+    suspend fun insertLimitRules(rules: List<LimitRuleEntity>)
 
-    @Update
-    suspend fun updateLimitRule(rule: LimitRuleEntity): Int
-
-    @Query("DELETE FROM limit_rules WHERE id = :ruleId")
-    suspend fun deleteLimitRule(ruleId: Long): Int
+    @Query(
+        """
+        DELETE FROM limit_rules
+        WHERE planId = :planId AND targetType = :targetType AND targetId = :targetId
+        """,
+    )
+    suspend fun deletePlanRulesForTarget(planId: Long, targetType: String, targetId: String)
 
     @Query("DELETE FROM limit_rules WHERE targetType = :targetType AND targetId = :targetId")
     suspend fun deleteLimitRulesForTarget(targetType: String, targetId: String)
