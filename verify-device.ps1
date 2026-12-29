@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Automatisiert die Meilenstein-2-Szenarien 1 bis 3 auf einem per adb verbundenen Gerät.
+Prüft Öffnungen und Nutzungszeit in drei Szenarien auf einem per adb verbundenen Gerät.
 
 .DESCRIPTION
 Das Telefon darf während des gesamten Laufs nicht benutzt werden. Jede fremde
@@ -23,7 +23,6 @@ $script:AppPackage = "de.kilian.applimit"
 $script:AccessibilityService =
     "de.kilian.applimit/de.kilian.applimit.service.AppLimitAccessibilityService"
 $script:DatabaseFiles = @("app_limit.db", "app_limit.db-wal")
-$script:DebounceMillis = 60000L
 $script:PostFlushSeconds = 2
 $script:FreshnessTimeoutSeconds = 180
 
@@ -79,44 +78,6 @@ function Resolve-DeviceSerial {
         throw "Ohne -DeviceSerial muss genau ein adb-Gerät verbunden sein. Gefunden: $($devices -join ', ')"
     }
     return $devices[0]
-}
-
-function Enter-VerificationMutex {
-    param(
-        [Parameter(Mandatory = $true)][string]$Serial,
-        [Parameter(Mandatory = $true)][string]$PackageName
-    )
-
-    $identity = "$Serial-$PackageName" -replace "[^A-Za-z0-9_.-]", "_"
-    $mutex = [Threading.Mutex]::new($false, "Local\AppLimitVerify-$identity")
-    $acquired = $false
-    try {
-        $acquired = $mutex.WaitOne(0)
-    } catch [Threading.AbandonedMutexException] {
-        $acquired = $true
-    }
-
-    if (-not $acquired) {
-        $mutex.Dispose()
-        throw (
-            "Für Gerät '$Serial' und Ziel-App '$PackageName' läuft bereits eine " +
-            "AppLimit-Verifikation. Parallele Läufe würden die Messung verfälschen."
-        )
-    }
-    return $mutex
-}
-
-function Exit-VerificationMutex {
-    param([Threading.Mutex]$Mutex)
-
-    if ($null -eq $Mutex) {
-        return
-    }
-    try {
-        $Mutex.ReleaseMutex()
-    } finally {
-        $Mutex.Dispose()
-    }
 }
 
 function Export-RunAsFile {
@@ -195,27 +156,13 @@ session_count = connection.execute(
     (package_name,),
 ).fetchone()[0]
 live_session = connection.execute(
-    """
-    SELECT inactiveSinceEpochMillis, endedAtEpochMillis
-    FROM usage_sessions
-    WHERE packageName = ? AND isFinalized = 0
-    ORDER BY startedAtEpochMillis DESC
-    LIMIT 1
-    """,
+    "SELECT 1 FROM usage_sessions WHERE packageName = ? AND isFinalized = 0",
     (package_name,),
 ).fetchone()
 print(json.dumps({
     "openings": int(counter["openings"]) if counter else 0,
     "durationMillis": int(counter["durationMillis"]) if counter else 0,
     "sessionCount": int(session_count),
-    "liveInactiveSinceEpochMillis": (
-        int(live_session["inactiveSinceEpochMillis"])
-        if live_session and live_session["inactiveSinceEpochMillis"] is not None
-        else None
-    ),
-    "liveEndedAtEpochMillis": (
-        int(live_session["endedAtEpochMillis"]) if live_session else None
-    ),
     "hasLiveSession": live_session is not None,
 }))
 connection.close()
@@ -246,9 +193,7 @@ function Get-RoomState {
                 [int]$state.openings,
                 [long]$state.durationMillis,
                 [long]$state.sessionCount,
-                [bool]$state.hasLiveSession,
-                $state.liveInactiveSinceEpochMillis,
-                $state.liveEndedAtEpochMillis
+                [bool]$state.hasLiveSession
             ) -join "|"
             if ($null -ne $previousState -and $fingerprint -eq $previousFingerprint) {
                 return $state
@@ -269,7 +214,6 @@ function Get-RoomState {
 }
 
 function Send-Home {
-    $topPackage = $null
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         Invoke-Adb -AdbArguments @("shell", "input", "keyevent", "KEYCODE_HOME") | Out-Null
         Start-Sleep -Milliseconds 500
@@ -299,7 +243,6 @@ function Get-TopPackage {
 }
 
 function Start-TargetApp {
-    $topPackage = $null
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         $startOutput = Invoke-Adb -AdbArguments @(
             "shell",
@@ -326,39 +269,19 @@ function Start-TargetApp {
     throw "Nach drei Startversuchen ist '$topPackage' statt '$TargetPackage' im Vordergrund."
 }
 
-function Wait-WhileTargetIsForeground {
-    param([Parameter(Mandatory = $true)][int]$Seconds)
+function Wait-WhileTargetStays {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet("Foreground", "Background")][string]$State,
+        [Parameter(Mandatory = $true)][int]$Seconds
+    )
 
     $stopwatch = [Diagnostics.Stopwatch]::StartNew()
     while ($stopwatch.Elapsed.TotalSeconds -lt $Seconds) {
-        $remainingMillis = [math]::Max(
-            1,
-            [math]::Min(1000, ($Seconds * 1000) - $stopwatch.ElapsedMilliseconds)
-        )
-        Start-Sleep -Milliseconds ([int]$remainingMillis)
+        $remainingMillis = ($Seconds * 1000) - $stopwatch.ElapsedMilliseconds
+        Start-Sleep -Milliseconds ([int][math]::Max(1, [math]::Min(500, $remainingMillis)))
         $topPackage = Get-TopPackage
-        if ($topPackage -ne $TargetPackage) {
-            throw "Ziel-App verlor den Vordergrund an '$topPackage'. Das Telefon wurde möglicherweise benutzt."
-        }
-    }
-}
-
-function Wait-WhileTargetIsBackground {
-    param([Parameter(Mandatory = $true)][int]$Seconds)
-
-    $stopwatch = [Diagnostics.Stopwatch]::StartNew()
-    while ($stopwatch.Elapsed.TotalSeconds -lt $Seconds) {
-        $remainingMillis = [math]::Max(
-            1,
-            [math]::Min(500, ($Seconds * 1000) - $stopwatch.ElapsedMilliseconds)
-        )
-        Start-Sleep -Milliseconds ([int]$remainingMillis)
-        $topPackage = Get-TopPackage
-        if ($topPackage -eq $TargetPackage) {
-            throw (
-                "Ziel-App erschien während der erwarteten Hintergrundphase erneut im " +
-                "Vordergrund. Das Telefon wurde benutzt oder ein weiterer Runner ist aktiv."
-            )
+        if (($topPackage -eq $TargetPackage) -ne ($State -eq "Foreground")) {
+            throw "'$topPackage' kam unerwartet in den Vordergrund. Das Telefon wurde möglicherweise benutzt."
         }
     }
 }
@@ -381,62 +304,16 @@ function Wait-ForFreshOpening {
     Start-Sleep -Milliseconds 500
     Send-Home
     Start-Sleep -Seconds 1
+    Write-Host "  Warte, bis die letzte Session der Ziel-App abgeschlossen ist (bis etwa 60 s)."
     $stopwatch = [Diagnostics.Stopwatch]::StartNew()
-    $stableFinalizedReads = 0
-    $stableSessionCount = $null
-    $lastReportedRemainingSeconds = $null
-
     while ($stopwatch.Elapsed.TotalSeconds -lt $script:FreshnessTimeoutSeconds) {
-        $topPackage = Get-TopPackage
-        if ($topPackage -eq $TargetPackage) {
-            Write-Host "  Vorbedingung zurückgesetzt: Ziel-App wurde erneut geöffnet."
+        if ((Get-TopPackage) -eq $TargetPackage) {
+            Write-Host "  Ziel-App wurde erneut geöffnet, Wartezeit beginnt von vorn."
             Send-Home
-            $stableFinalizedReads = 0
-            $stableSessionCount = $null
-            Start-Sleep -Seconds 1
-            continue
+        } elseif (-not (Get-RoomState).hasLiveSession) {
+            return
         }
-
-        $state = Get-RoomState
-        if (-not $state.hasLiveSession) {
-            if ($stableSessionCount -eq [long]$state.sessionCount) {
-                $stableFinalizedReads++
-            } else {
-                $stableSessionCount = [long]$state.sessionCount
-                $stableFinalizedReads = 1
-            }
-            if ($stableFinalizedReads -ge 2) {
-                return
-            }
-            Start-Sleep -Seconds 1
-            continue
-        }
-
-        $stableFinalizedReads = 0
-        $stableSessionCount = $null
-        if ($null -eq $state.liveInactiveSinceEpochMillis) {
-            Start-Sleep -Seconds 1
-            continue
-        }
-
-        $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-        $inactiveFor = $now - [long]$state.liveInactiveSinceEpochMillis
-        $remaining = $script:DebounceMillis + 1L - $inactiveFor
-        if ($remaining -gt 0) {
-            $remainingSeconds = [math]::Ceiling($remaining / 1000.0)
-            if ($remainingSeconds -ne $lastReportedRemainingSeconds) {
-                Write-Host (
-                    "  Vorbedingung: noch {0:N0} s ununterbrochene Ziel-App-Ruhe." -f
-                    $remainingSeconds
-                )
-                $lastReportedRemainingSeconds = $remainingSeconds
-            }
-            Start-Sleep -Milliseconds ([int][math]::Min(1000L, $remaining))
-        } else {
-            # Der Ticker finalisiert die abgelaufene Session; erst zwei danach
-            # übereinstimmende Snapshots dürfen die Baseline freigeben.
-            Start-Sleep -Seconds 1
-        }
+        Start-Sleep -Seconds 1
     }
 
     throw (
@@ -492,7 +369,6 @@ function Invoke-Scenario {
         }
         return [pscustomobject]@{ Number = $Number; Passed = $pass; Detail = $measurement }
     } catch {
-        Send-Home
         $detail = $_.Exception.Message
         Write-Host "[FAIL] $detail" -ForegroundColor Red
         return [pscustomobject]@{ Number = $Number; Passed = $false; Detail = $detail }
@@ -501,22 +377,17 @@ function Invoke-Scenario {
 
 $script:AdbPath = Resolve-AdbPath
 $script:DeviceSerial = Resolve-DeviceSerial -RequestedSerial $DeviceSerial
-$script:VerificationMutex = Enter-VerificationMutex `
-    -Serial $script:DeviceSerial `
-    -PackageName $TargetPackage
-try {
 $pythonCommand = Get-Command python -ErrorAction SilentlyContinue
 if ($null -eq $pythonCommand) {
     throw "Python 3 wird für die lokale SQLite-Auswertung benötigt."
 }
 $script:PythonPath = $pythonCommand.Source
-$script:DeviceDate = (Invoke-Adb -AdbArguments @("shell", "date", "+%F")).Trim()
+$script:DeviceDate = Invoke-Adb -AdbArguments @("shell", "date", "+%F")
 
 Write-Host "AppLimit Geräte-Verifikation" -ForegroundColor Cyan
 Write-Host "Gerät: $($script:DeviceSerial)"
 Write-Host "Ziel-App: $TargetPackage"
 Write-Warning "Telefon bis zum Ende NICHT benutzen. Fremde Interaktionen verfälschen die Messung."
-Write-Host "Screen-off-Szenarien werden bewusst nicht automatisiert."
 
 $resolvedActivity = Invoke-Adb -AdbArguments @(
     "shell",
@@ -528,15 +399,12 @@ $resolvedActivity = Invoke-Adb -AdbArguments @(
     "android.intent.category.LAUNCHER",
     $TargetPackage
 )
-if ($resolvedActivity -notmatch [regex]::Escape($TargetPackage)) {
-    throw "Für '$TargetPackage' wurde keine Launcher-Activity gefunden: $resolvedActivity"
-}
 $script:TargetActivity = @(
     $resolvedActivity -split "`r?`n" |
-        Where-Object { $_ -match "^[A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+$" }
+        Where-Object { $_ -match ("^" + [regex]::Escape($TargetPackage) + '/[A-Za-z0-9_.$]+$') }
 ) | Select-Object -Last 1
 if (-not $script:TargetActivity) {
-    throw "Die Launcher-Activity konnte nicht aus der Paketauflösung gelesen werden: $resolvedActivity"
+    throw "Für '$TargetPackage' wurde keine Launcher-Activity gefunden: $resolvedActivity"
 }
 
 $enabledServices = Invoke-Adb -AdbArguments @(
@@ -560,9 +428,8 @@ if ($windowPolicy -match "(?m)^\s*(?:showing|mIsShowing)=true\s*$") {
     throw "Der Keyguard ist aktiv. Bitte das Gerät entsperren."
 }
 
-$originalScreenTimeout = (
+$originalScreenTimeout =
     Invoke-Adb -AdbArguments @("shell", "settings", "get", "system", "screen_off_timeout")
-).Trim()
 $results = @()
 
 try {
@@ -582,7 +449,7 @@ try {
         ExpectedDurationSeconds = 30
         Action = {
             Start-TargetApp
-            Wait-WhileTargetIsForeground -Seconds 30
+            Wait-WhileTargetStays -State Foreground -Seconds 30
             Send-Home
         }
     }
@@ -595,11 +462,11 @@ try {
         ExpectedDurationSeconds = 20
         Action = {
             Start-TargetApp
-            Wait-WhileTargetIsForeground -Seconds 10
+            Wait-WhileTargetStays -State Foreground -Seconds 10
             Send-Home
-            Wait-WhileTargetIsBackground -Seconds 30
+            Wait-WhileTargetStays -State Background -Seconds 30
             Start-TargetApp
-            Wait-WhileTargetIsForeground -Seconds 10
+            Wait-WhileTargetStays -State Foreground -Seconds 10
             Send-Home
         }
     }
@@ -612,17 +479,16 @@ try {
         ExpectedDurationSeconds = 20
         Action = {
             Start-TargetApp
-            Wait-WhileTargetIsForeground -Seconds 10
+            Wait-WhileTargetStays -State Foreground -Seconds 10
             Send-Home
-            Wait-WhileTargetIsBackground -Seconds 61
+            Wait-WhileTargetStays -State Background -Seconds 61
             Start-TargetApp
-            Wait-WhileTargetIsForeground -Seconds 10
+            Wait-WhileTargetStays -State Foreground -Seconds 10
             Send-Home
         }
     }
     $results += Invoke-Scenario @scenario3
 } finally {
-    Send-Home
     if ($originalScreenTimeout -match "^\d+$") {
         Invoke-Adb -AdbArguments @(
             "shell",
@@ -633,6 +499,7 @@ try {
             $originalScreenTimeout
         ) | Out-Null
     }
+    Send-Home
 }
 
 Write-Host ""
@@ -642,12 +509,8 @@ foreach ($result in $results) {
     $color = if ($result.Passed) { "Green" } else { "Red" }
     Write-Host "[$label] Szenario $($result.Number): $($result.Detail)" -ForegroundColor $color
 }
-Write-Host "Szenario 4 wird bewusst nicht automatisiert und ist manuell abgenommen."
 
 if (@($results | Where-Object { -not $_.Passed }).Count -gt 0) {
     exit 1
 }
 exit 0
-} finally {
-    Exit-VerificationMutex -Mutex $script:VerificationMutex
-}

@@ -23,14 +23,14 @@ an idle service from a dead one.
 
 The watchdog now sends a lightweight `HealthProbe` command through the same serialized
 queue that processes detection events. It waits up to two seconds for confirmation.
-The service confirms only after processing the command and refreshing the heartbeat.
+The service confirms only after processing the command. The heartbeat is gone.
 
 A connected idle service responds immediately and passes the check. An unbound
 service, a missing queue consumer or a stuck processor still triggers a warning.
 A successful check automatically clears any existing warning.
 
-Regression tests check both cases: an idle service under doze must not trigger a
-warning, and a disconnected service must still trigger one.
+Unit tests cover an answered probe, a missing service and an unanswered probe. They do
+not simulate doze.
 
 ## Lesson
 

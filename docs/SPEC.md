@@ -62,7 +62,7 @@ Device-Owner-Provisioning), Backup/Sync, Mehrgeräte-Support, Play-Store-Tauglic
 
 ## 4. Architektur und Stack
 
-- Kotlin 2.x, Jetpack Compose + Material 3, Room, DataStore, Single-Module-Projekt
+- Kotlin 2.x, Jetpack Compose + Material 3, Room, Single-Module-Projekt
 - Detection: `AccessibilityService` (`TYPE_WINDOW_STATE_CHANGED`) als primäre Quelle;
   Screen-on/off- und Unlock-Signale; Abgleich gegen die reale Fensterliste
 - Enforcement: Overlay (`SYSTEM_ALERT_WINDOW`) plus `GLOBAL_ACTION_HOME`
@@ -74,9 +74,10 @@ Device-Owner-Provisioning), Backup/Sync, Mehrgeräte-Support, Play-Store-Tauglic
 ## 5. Datenmodell (Room)
 
 `App`, `Group`, `Plan` (Wochentags-Set), `LimitRule` (Ziel App/Gruppe; Typ
-Öffnungen/Minuten/Zeitfenster), `UsageSession`, `DailyCounter` (inkl. gewährter
-Extensions), `FrictionEvent`. Historisierung von Anfang an — Sessions und Tageszähler
-werden nie gelöscht.
+Öffnungen/Minuten/Zeitfenster), `UsageSession`, `DailyCounter`, `DailyLimitGrant`
+(gewährte Extensions je Ziel und Tag), `FrictionEvent`, `RawUsageEvent` (Roh-Events zur
+Fehlersuche, 30 Tage). Historisierung von Anfang an — Sessions und Tageszähler werden nie
+gelöscht.
 
 ## 6. Meilensteine (je mit Abnahmekriterium)
 

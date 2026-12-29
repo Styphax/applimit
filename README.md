@@ -34,8 +34,8 @@ specification, with human acceptance checks on a real device after every milesto
 - A foreground anchor service, boot recovery and a watchdog that actively probes
   the detection pipeline help keep the app running under One UI's aggressive
   process management. Case study 3 covers the watchdog.
-- 66 unit tests cover the pure-Kotlin usage engine with an injectable clock. An
-  automated on-device regression harness checks device behavior
+- Unit tests cover the pure-Kotlin usage engine and limit rules with an injectable
+  clock. An automated on-device regression harness checks device behavior
   ([verify-device.ps1](verify-device.ps1)).
 
 ## Architecture
@@ -46,13 +46,13 @@ specification, with human acceptance checks on a real device after every milesto
   event delivery alone is unreliable. Case study 2 explains why.
 - `UsageEngine` is pure Kotlin/JVM with an injected `java.time.Clock`. Every counting
   rule is unit-tested with simulated time, including debounce boundaries,
-  screen-off finalization, keyguard handling and day rollover with DST.
+  screen-off finalization, keyguard handling, midnight and 23-hour and 25-hour DST days.
 - A serialized command queue handles enforcement evaluation. Blocks use
   `SYSTEM_ALERT_WINDOW` overlays and an immediate `GLOBAL_ACTION_HOME` so the target
   app does not flash on screen.
-- Room stores the data (schema v5, strictly additive migrations). Counters are
-  flushed every 7 seconds and at every session end. Sessions and friction events
-  are never deleted, preserving the dashboard's history.
+- Room stores the data. Counters are flushed every 7 seconds and at every session
+  end. Sessions and friction events are never deleted, preserving the dashboard's
+  history. The raw event log used for debugging keeps the last 30 days.
 - The UI uses Jetpack Compose and Material 3.
 
 ## Requirements and build
@@ -62,9 +62,12 @@ specification, with human acceptance checks on a real device after every milesto
   patterns (see case study 2).
 - JDK 17 and an Android SDK with platform 36 (`gradlew.bat assembleDebug` /
   `./gradlew assembleDebug`). The wrapper honors `JAVA_HOME`.
+- To update an installed app, put the key it was signed with into `debug.keystore`
+  in the project folder. Git ignores this file. Android rejects an update signed
+  with a different key, and uninstalling the app deletes its data.
 - Sideload via `adb install -r`. Android's "restricted settings" gate for
   accessibility services does not apply to adb installs. In-app onboarding guides
-  you through all six required permissions and Samsung-specific battery settings.
+  you through the six setup steps (system permissions and Samsung battery settings).
 - [verify-device.ps1](verify-device.ps1) runs counting scenarios on a connected
   device via adb and reports PASS/FAIL for each scenario.
 
