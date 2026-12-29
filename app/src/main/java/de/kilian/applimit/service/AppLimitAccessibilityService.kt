@@ -205,6 +205,9 @@ class AppLimitAccessibilityService : AccessibilityService() {
                 }
             }
             updateTicker()
+            serviceScope.launch {
+                repository.deleteRawEventsBefore(clock.millis() - RAW_EVENT_RETENTION_MILLIS)
+            }
 
             for (command in commands) {
                 ensureDayContext()
@@ -1124,5 +1127,6 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private companion object {
         const val FLUSH_INTERVAL_MILLIS = 7_000L
         const val SHUTDOWN_FLUSH_TIMEOUT_MILLIS = 2_500L
+        const val RAW_EVENT_RETENTION_MILLIS = 30L * 24 * 60 * 60 * 1_000
     }
 }

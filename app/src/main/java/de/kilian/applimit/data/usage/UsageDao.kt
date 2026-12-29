@@ -21,6 +21,9 @@ interface UsageDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertRawEvent(event: RawUsageEventEntity)
 
+    @Query("DELETE FROM raw_usage_events WHERE timestampEpochMillis < :cutoffEpochMillis")
+    suspend fun deleteRawEventsBefore(cutoffEpochMillis: Long)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertFrictionEvent(event: FrictionEventEntity): Long
 

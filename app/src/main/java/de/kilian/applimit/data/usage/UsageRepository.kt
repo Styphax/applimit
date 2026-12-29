@@ -115,6 +115,10 @@ class UsageRepository private constructor(
         dao.insertRawEvent(event)
     }
 
+    suspend fun deleteRawEventsBefore(cutoffEpochMillis: Long) {
+        dao.deleteRawEventsBefore(cutoffEpochMillis)
+    }
+
     suspend fun persist(
         snapshot: UsageEngine.Snapshot,
         finalizedSessions: List<UsageEngine.SessionSnapshot>,
