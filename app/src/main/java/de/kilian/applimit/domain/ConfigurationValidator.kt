@@ -1,6 +1,5 @@
 package de.kilian.applimit.domain
 
-import de.kilian.applimit.data.config.GroupAssignment
 import de.kilian.applimit.data.config.LimitRuleInput
 import de.kilian.applimit.data.config.LimitRuleType
 import de.kilian.applimit.data.config.LimitTarget
@@ -19,7 +18,6 @@ enum class ConfigurationValidationCode {
     INVALID_APP_LABEL,
     DUPLICATE_APP_SELECTION,
     INVALID_GROUP_ID,
-    DUPLICATE_APP_ASSIGNMENT,
     INVALID_RULE_ID,
     INVALID_PLAN_ID,
     INVALID_LIMIT_VALUE,
@@ -158,36 +156,6 @@ object ConfigurationValidator {
             overlappingWeekdays = overlapping,
             issues = issues,
         )
-    }
-
-    fun validateGroupAssignments(
-        assignments: List<GroupAssignment>,
-    ): ConfigurationValidationResult {
-        val issues = mutableListOf<ConfigurationValidationIssue>()
-        assignments.filter { it.packageName.isBlank() }.forEach {
-            issues += ConfigurationValidationIssue(
-                code = ConfigurationValidationCode.INVALID_PACKAGE_NAME,
-                message = "Package name must not be blank",
-            )
-        }
-        assignments.filter { it.groupId != null && it.groupId <= 0L }.forEach {
-            issues += ConfigurationValidationIssue(
-                code = ConfigurationValidationCode.INVALID_GROUP_ID,
-                message = "Group id must be positive",
-            )
-        }
-        assignments
-            .groupingBy { it.packageName }
-            .eachCount()
-            .filterValues { it > 1 }
-            .keys
-            .forEach { packageName ->
-                issues += ConfigurationValidationIssue(
-                    code = ConfigurationValidationCode.DUPLICATE_APP_ASSIGNMENT,
-                    message = "App may belong to at most one group: $packageName",
-                )
-            }
-        return ConfigurationValidationResult(issues)
     }
 
     fun validateLimitRule(input: LimitRuleInput): ConfigurationValidationResult {

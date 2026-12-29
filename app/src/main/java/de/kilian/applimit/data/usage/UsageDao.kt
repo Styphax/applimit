@@ -66,18 +66,6 @@ interface UsageDao {
     )
     fun observeDailyLimitGrants(date: String): Flow<List<DailyLimitGrantEntity>>
 
-    @Query(
-        """
-        SELECT * FROM daily_limit_grants
-        WHERE date >= :startDate AND date <= :endDate
-        ORDER BY date ASC, targetType ASC, targetId ASC
-        """,
-    )
-    fun observeDailyLimitGrantsInRange(
-        startDate: String,
-        endDate: String,
-    ): Flow<List<DailyLimitGrantEntity>>
-
     @Query("SELECT * FROM usage_sessions WHERE isFinalized = 0")
     suspend fun getOpenSessions(): List<UsageSessionEntity>
 
@@ -114,19 +102,6 @@ interface UsageDao {
     @Query(
         """
         SELECT * FROM friction_events
-        WHERE date = :date
-        ORDER BY timestampEpochMillis DESC, id DESC
-        LIMIT :limit
-        """,
-    )
-    fun observeFrictionEvents(
-        date: String,
-        limit: Int = 300,
-    ): Flow<List<FrictionEventEntity>>
-
-    @Query(
-        """
-        SELECT * FROM friction_events
         WHERE date >= :startDate AND date <= :endDate
         ORDER BY timestampEpochMillis DESC, id DESC
         """,
@@ -135,14 +110,4 @@ interface UsageDao {
         startDate: String,
         endDate: String,
     ): Flow<List<FrictionEventEntity>>
-
-    @Query(
-        """
-        SELECT * FROM friction_events
-        WHERE date = :date
-        ORDER BY timestampEpochMillis ASC, id ASC
-        """,
-    )
-    suspend fun getFrictionEvents(date: String): List<FrictionEventEntity>
-
 }

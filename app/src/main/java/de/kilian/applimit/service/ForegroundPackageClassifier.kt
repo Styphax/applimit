@@ -26,17 +26,8 @@ class ForegroundPackageClassifier(
     private val packageManager = appContext.packageManager
     private val launchableCache = mutableMapOf<String, Boolean>()
 
-    @Volatile
-    private var launcherPackages: Set<String> = readLauncherPackages()
-
-    @Volatile
-    private var keyboardPackages: Set<String> = readKeyboardPackages()
-
-    fun refreshDynamicPackages() {
-        launcherPackages = readLauncherPackages()
-        keyboardPackages = readKeyboardPackages()
-        launchableCache.clear()
-    }
+    private val launcherPackages: Set<String> = readLauncherPackages()
+    private val keyboardPackages: Set<String> = readKeyboardPackages()
 
     fun classify(reportedPackage: String?, className: String? = null): Decision {
         val packageName = reportedPackage?.trim().orEmpty()

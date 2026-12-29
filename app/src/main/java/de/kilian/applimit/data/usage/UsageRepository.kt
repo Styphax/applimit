@@ -13,8 +13,6 @@ class UsageRepository private constructor(
 ) {
     data class DebugDay(
         val counters: List<DailyCounterEntity> = emptyList(),
-        val targetGrants: List<DailyLimitGrantEntity> = emptyList(),
-        val frictionEvents: List<FrictionEventEntity> = emptyList(),
         val sessions: List<UsageSessionEntity> = emptyList(),
         val rawEvents: List<RawUsageEventEntity> = emptyList(),
     )
@@ -182,13 +180,9 @@ class UsageRepository private constructor(
             dao.observeDailyCounters(date.toString()),
             dao.observeSessionsForDay(dayStart, dayEnd),
             dao.observeRawEventsForDay(dayStart, dayEnd),
-            dao.observeDailyLimitGrants(date.toString()),
-            dao.observeFrictionEvents(date.toString()),
-        ) { counters, sessions, rawEvents, targetGrants, frictionEvents ->
+        ) { counters, sessions, rawEvents ->
             DebugDay(
                 counters = counters,
-                targetGrants = targetGrants,
-                frictionEvents = frictionEvents,
                 sessions = sessions,
                 rawEvents = rawEvents,
             )

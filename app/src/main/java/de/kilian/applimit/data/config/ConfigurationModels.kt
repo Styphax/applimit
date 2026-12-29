@@ -39,11 +39,6 @@ data class PlanInput(
     val weekdays: Set<DayOfWeek>,
 )
 
-data class GroupAssignment(
-    val packageName: String,
-    val groupId: Long?,
-)
-
 sealed interface LimitTarget {
     data class App(val packageName: String) : LimitTarget
 

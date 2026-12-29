@@ -105,15 +105,6 @@ class ConfigRepository private constructor(
         }
     }
 
-    suspend fun upsertLimitRule(input: LimitRuleInput): Long {
-        ConfigurationValidator.validateLimitRule(input).requireValid()
-        return database.withTransaction {
-            applyLegacyPendingChanges()
-            validateRuleReferences(input)
-            applyRule(input)
-        }
-    }
-
     suspend fun replaceTargetLimitRules(
         planId: Long,
         target: LimitTarget,
@@ -151,15 +142,6 @@ class ConfigRepository private constructor(
                         ) -> applyRule(desired)
                 }
             }
-        }
-    }
-
-    suspend fun deleteLimitRule(ruleId: Long) {
-        require(ruleId > 0L) { "Rule id must be positive" }
-        database.withTransaction {
-            applyLegacyPendingChanges()
-            val entity = dao.getLimitRule(ruleId) ?: error("Unknown rule id: $ruleId")
-            check(dao.deleteLimitRule(entity.id) == 1)
         }
     }
 
@@ -265,11 +247,6 @@ class ConfigRepository private constructor(
         return dao.getLimitRule(input.planId, targetType, targetId, input.type.name)
     }
 
-    private suspend fun validateRuleReferences(input: LimitRuleInput) {
-        require(dao.planExists(input.planId)) { "Unknown plan id: ${input.planId}" }
-        validateTarget(input.target)
-    }
-
     private suspend fun validateTarget(target: LimitTarget) {
         require(targetExists(target)) { "Unknown limit target: $target" }
     }
@@ -277,13 +254,6 @@ class ConfigRepository private constructor(
     private suspend fun targetExists(target: LimitTarget): Boolean = when (target) {
         is LimitTarget.App -> dao.monitoredAppExists(target.packageName)
         is LimitTarget.Group -> dao.groupExists(target.groupId)
-    }
-
-    private suspend fun targetLabel(target: LimitTarget): String = when (target) {
-        is LimitTarget.App -> dao.getMonitoredApps()
-            .firstOrNull { it.packageName == target.packageName }?.label ?: target.packageName
-        is LimitTarget.Group -> dao.getGroups()
-            .firstOrNull { it.id == target.groupId }?.name ?: "Gruppe ${target.groupId}"
     }
 
     companion object {

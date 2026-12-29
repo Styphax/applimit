@@ -68,10 +68,7 @@ data class DashboardTargetSummary(
     val grantedMinutes: Int,
     val frictionPassages: Int,
     val limitHits: Int,
-) {
-    val effectiveOpeningLimit: Int? get() = openingLimit?.plus(grantedOpenings)
-    val effectiveMinuteLimit: Int? get() = minuteLimit?.plus(grantedMinutes)
-}
+)
 
 data class UnmonitoredAppSummary(
     val packageName: String,
@@ -201,23 +198,6 @@ object DashboardAggregator {
             totalDurationMillis = days.sumOf(WeeklyDaySummary::durationMillis),
             openingsChangeFromPreviousDay = latest.openings - previous.openings,
             durationChangeFromPreviousDayMillis = latest.durationMillis - previous.durationMillis,
-        )
-    }
-
-    fun sumGroupUsage(
-        date: LocalDate,
-        groupId: Long,
-        configuration: ConfigurationSnapshot,
-        usage: List<DailyUsageRecord>,
-    ): WeeklyDaySummary {
-        val members = configuration.apps
-            .filter { it.groupId == groupId }
-            .mapTo(hashSetOf()) { it.packageName }
-        val records = usage.filter { it.date == date && it.packageName in members }
-        return WeeklyDaySummary(
-            date = date,
-            openings = records.sumOf(DailyUsageRecord::openings),
-            durationMillis = records.sumOf(DailyUsageRecord::durationMillis),
         )
     }
 

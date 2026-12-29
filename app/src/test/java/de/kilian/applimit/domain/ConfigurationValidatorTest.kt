@@ -1,6 +1,5 @@
 package de.kilian.applimit.domain
 
-import de.kilian.applimit.data.config.GroupAssignment
 import de.kilian.applimit.data.config.LimitRuleInput
 import de.kilian.applimit.data.config.LimitRuleType
 import de.kilian.applimit.data.config.LimitTarget
@@ -97,35 +96,6 @@ class ConfigurationValidatorTest {
         assertTrue(
             validation.issues.any { it.code == ConfigurationValidationCode.DUPLICATE_PLAN_ID },
         )
-    }
-
-    @Test
-    fun groupAssignmentsRejectAnAppAppearingTwice() {
-        val validation = ConfigurationValidator.validateGroupAssignments(
-            listOf(
-                GroupAssignment("example.social", 1L),
-                GroupAssignment("example.social", 2L),
-            ),
-        )
-
-        assertFalse(validation.isValid)
-        assertTrue(
-            validation.issues.any {
-                it.code == ConfigurationValidationCode.DUPLICATE_APP_ASSIGNMENT
-            },
-        )
-    }
-
-    @Test
-    fun groupAssignmentsAcceptOneGroupPerApp() {
-        val validation = ConfigurationValidator.validateGroupAssignments(
-            listOf(
-                GroupAssignment("example.social", 1L),
-                GroupAssignment("example.mail", null),
-            ),
-        )
-
-        assertTrue(validation.isValid)
     }
 
     @Test

@@ -5,22 +5,9 @@ import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Update
 import androidx.room.Upsert
-import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ConfigDao {
-    @Query("SELECT * FROM monitored_apps ORDER BY label COLLATE NOCASE, packageName")
-    fun observeMonitoredApps(): Flow<List<MonitoredAppEntity>>
-
-    @Query("SELECT * FROM app_groups ORDER BY name COLLATE NOCASE, id")
-    fun observeGroups(): Flow<List<AppGroupEntity>>
-
-    @Query("SELECT * FROM plans ORDER BY id")
-    fun observePlans(): Flow<List<PlanEntity>>
-
-    @Query("SELECT * FROM limit_rules ORDER BY planId, targetType, targetId, ruleType, id")
-    fun observeLimitRules(): Flow<List<LimitRuleEntity>>
-
     @Query("SELECT * FROM monitored_apps")
     suspend fun getMonitoredApps(): List<MonitoredAppEntity>
 
@@ -71,9 +58,6 @@ interface ConfigDao {
 
     @Query("DELETE FROM plans WHERE id = :planId")
     suspend fun deletePlan(planId: Long): Int
-
-    @Query("SELECT * FROM limit_rules WHERE id = :ruleId")
-    suspend fun getLimitRule(ruleId: Long): LimitRuleEntity?
 
     @Query(
         """

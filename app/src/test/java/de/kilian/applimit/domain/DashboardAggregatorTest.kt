@@ -70,7 +70,6 @@ class DashboardAggregatorTest {
         assertEquals(360_000L, group.durationMillis)
         assertEquals(15, group.minuteLimit)
         assertEquals(5, group.grantedMinutes)
-        assertEquals(20, group.effectiveMinuteLimit)
         assertEquals(1, group.frictionPassages)
         assertEquals(1, group.limitHits)
     }
@@ -118,19 +117,6 @@ class DashboardAggregatorTest {
         assertEquals(480_000L, summary.totalDurationMillis)
         assertEquals(4, summary.openingsChangeFromPreviousDay)
         assertEquals(300_000L, summary.durationChangeFromPreviousDayMillis)
-    }
-
-    @Test
-    fun `group sum for group without members is zero`() {
-        val result = DashboardAggregator.sumGroupUsage(
-            date = monday,
-            groupId = 99L,
-            configuration = configuration(),
-            usage = listOf(DailyUsageRecord(monday, ALPHA, 2, 60_000L)),
-        )
-
-        assertEquals(0, result.openings)
-        assertEquals(0L, result.durationMillis)
     }
 
     private fun configuration() = ConfigurationSnapshot(
