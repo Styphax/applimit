@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -16,21 +17,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import de.kilian.applimit.R
 import de.kilian.applimit.data.config.ConfigurationSnapshot
 
 private enum class MainDestination(
     val label: String,
-    val shortLabel: String,
+    val icon: Int,
 ) {
-    DASHBOARD("Statistik", "S"),
-    APPS("Apps", "A"),
-    GROUPS("Gruppen", "G"),
-    PLANS("Pläne", "P"),
-    LIMITS("Limits", "L"),
-    MORE("Mehr", "⋯"),
+    DASHBOARD("Statistik", R.drawable.ic_nav_dashboard),
+    APPS("Apps", R.drawable.ic_nav_apps),
+    GROUPS("Gruppen", R.drawable.ic_nav_groups),
+    PLANS("Pläne", R.drawable.ic_nav_plans),
+    LIMITS("Limits", R.drawable.ic_nav_limits),
+    MORE("Mehr", R.drawable.ic_nav_more),
 }
 
 @Composable
@@ -56,13 +57,7 @@ fun AppLimitMainScreen(
                     NavigationBarItem(
                         selected = item == destination,
                         onClick = { destination = item },
-                        icon = {
-                            Text(
-                                text = item.shortLabel,
-                                modifier = Modifier.clearAndSetSemantics { },
-                                fontWeight = FontWeight.Bold,
-                            )
-                        },
+                        icon = { Icon(painterResource(item.icon), contentDescription = null) },
                         label = {
                             Text(
                                 text = item.label,
