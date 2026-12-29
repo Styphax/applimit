@@ -21,7 +21,14 @@ interface UsageDao {
     @Insert
     suspend fun insertRawEvent(event: RawUsageEventEntity)
 
-    @Query("DELETE FROM raw_usage_events WHERE timestampEpochMillis < :cutoffEpochMillis")
+    /** Keeps the blocks, because the dashboard shows them for past days. */
+    @Query(
+        """
+        DELETE FROM raw_usage_events
+        WHERE timestampEpochMillis < :cutoffEpochMillis
+          AND eventType != '${RawUsageEventEntity.BLOCK_SHOWN}'
+        """,
+    )
     suspend fun deleteRawEventsBefore(cutoffEpochMillis: Long)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -81,6 +88,22 @@ interface UsageDao {
         dayStartEpochMillis: Long,
         dayEndEpochMillis: Long,
     ): Flow<List<RawUsageEventEntity>>
+
+    @Query(
+        """
+        SELECT :date AS date, resolvedPackage AS packageName, COUNT(*) AS blocks
+        FROM raw_usage_events
+        WHERE timestampEpochMillis >= :dayStartEpochMillis
+          AND timestampEpochMillis < :dayEndEpochMillis
+          AND eventType = '${RawUsageEventEntity.BLOCK_SHOWN}'
+        GROUP BY resolvedPackage
+        """,
+    )
+    fun observeBlockCounts(
+        date: String,
+        dayStartEpochMillis: Long,
+        dayEndEpochMillis: Long,
+    ): Flow<List<BlockCount>>
 
     @Query(
         """

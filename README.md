@@ -52,7 +52,8 @@ specification, with human acceptance checks on a real device after every milesto
   app does not flash on screen.
 - Room stores the data. Counters are flushed every 7 seconds and at every session
   end. Sessions and friction events are never deleted, preserving the dashboard's
-  history. The raw event log used for debugging keeps the last 30 days.
+  history. The raw event log used for debugging keeps the last 30 days, except for
+  the blocks that the dashboard counts.
 - The UI uses Jetpack Compose and Material 3.
 
 ## Requirements and build
