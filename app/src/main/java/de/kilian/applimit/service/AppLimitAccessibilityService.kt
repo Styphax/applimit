@@ -155,7 +155,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
         windowReader = ForegroundWindowReader(this)
         keyguardManager = getSystemService(KeyguardManager::class.java)
         powerManager = getSystemService(PowerManager::class.java)
-        overlays = EnforcementOverlayController(this, serviceScope)
+        overlays = EnforcementOverlayController(this)
         notifier = AppLimitNotifier(this).also { it.createChannels() }
         registerScreenReceiver()
         commandProcessor = serviceScope.launch {

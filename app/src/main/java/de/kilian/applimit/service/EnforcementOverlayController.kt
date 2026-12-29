@@ -5,7 +5,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.SystemClock
+import android.os.CountDownTimer
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -15,21 +15,14 @@ import android.widget.LinearLayout
 import android.widget.Space
 import android.widget.TextView
 import de.kilian.applimit.domain.EnforcementEvaluator.GrantVariant
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /** Owns the two SYSTEM_ALERT_WINDOW surfaces used by enforcement. */
-class EnforcementOverlayController(
-    context: Context,
-    private val scope: CoroutineScope,
-) {
+class EnforcementOverlayController(context: Context) {
     private val appContext = context.applicationContext
     private val windowManager = appContext.getSystemService(WindowManager::class.java)
     private var countdownView: TextView? = null
     private var blockView: View? = null
-    private var frictionCountdownJob: Job? = null
+    private var frictionCountdown: CountDownTimer? = null
 
     fun showMinuteCountdown(seconds: Int, label: String): Boolean {
         countdownView?.let { existing ->
@@ -118,20 +111,17 @@ class EnforcementOverlayController(
         if (!added) return false
         blockView = root
 
-        val unlockAt = SystemClock.elapsedRealtime() + FRICTION_WAIT_MILLIS
-        frictionCountdownJob = scope.launch {
-            while (true) {
-                val remainingMillis = unlockAt - SystemClock.elapsedRealtime()
-                if (remainingMillis <= 0L) {
-                    countdown.text = "Bereit"
-                    guidance.text = "Wähle eine Freigabe oder brich ab."
-                    confirmButtons.forEach { it.isEnabled = true }
-                    break
-                }
-                countdown.text = ((remainingMillis + 999L) / 1_000L).toString()
-                delay(250L)
+        frictionCountdown = object : CountDownTimer(FRICTION_WAIT_MILLIS, 250L) {
+            override fun onTick(millisUntilFinished: Long) {
+                countdown.text = ((millisUntilFinished + 999L) / 1_000L).toString()
             }
-        }
+
+            override fun onFinish() {
+                countdown.text = "Bereit"
+                guidance.text = "Wähle eine Freigabe oder brich ab."
+                confirmButtons.forEach { it.isEnabled = true }
+            }
+        }.start()
         return true
     }
 
@@ -173,8 +163,7 @@ class EnforcementOverlayController(
     }
 
     fun dismissBlock() {
-        frictionCountdownJob?.cancel()
-        frictionCountdownJob = null
+        frictionCountdown?.cancel()
         blockView?.let(::removeViewSafely)
         blockView = null
     }
